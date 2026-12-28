@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel, macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Build libYSForward.dylib
@@ -18,16 +22,17 @@ jobs:
       - name: Upload dylib artifact
         uses: actions/upload-artifact@v4
         with:
-          name: libYSForward
+          name: libYSForward-${{ matrix.os }}
           path: build/libYSForward.dylib
       - name: Publish dylib to release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view dylib > /dev/null 2>&1; then
-            gh release delete dylib --yes --cleanup-tag
+            gh release upload dylib build/libYSForward.dylib --clobber || true
+          else
+            gh release create dylib \
+              --title "YSForward dylib（最新构建）" \
+              --notes "微信朋友圈转发插件，含总开关与转发带定位开关。作者：暴暴。构建提交：$GITHUB_SHA" \
+              build/libYSForward.dylib || gh release upload dylib build/libYSForward.dylib --clobber || true
           fi
-          gh release create dylib \
-            --title "YSForward dylib（最新构建）" \
-            --notes "微信朋友圈转发插件，含总开关与转发带定位开关。注入重签版微信使用。构建提交：$GITHUB_SHA" \
-            build/libYSForward.dylib

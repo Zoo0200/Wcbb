@@ -924,6 +924,12 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                    ![string containsString:@"ViewController"] &&
                    ![string hasPrefix:@"/var/"] &&
                    ![string hasPrefix:@"gh_"] &&
+                   !(string.length >= 40 &&
+                     [string rangeOfString:@" "].location == NSNotFound &&
+                     [string rangeOfCharacterFromSet:
+                         [[NSCharacterSet characterSetWithCharactersInString:
+                             @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="]
+                             invertedSet]].location == NSNotFound) &&
                    ![string isEqualToString:@"(null)"] &&
                    !([string hasPrefix:@"20"] && [string containsString:@"-"] &&
                      [string containsString:@":"]) &&
@@ -1184,6 +1190,10 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                                 withObject:url];
             byKey[key] = url;
         }
+    }
+    if (deduped.count > 0 && fallbackImages.count > deduped.count) {
+        fallbackImages = [[fallbackImages subarrayWithRange:
+            NSMakeRange(0, deduped.count)] mutableCopy];
     }
     if (!hasMediaView) {
         deduped = [NSMutableArray array];

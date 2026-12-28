@@ -46,15 +46,21 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
 
 #pragma mark - 转发确认页
 
-@interface YSForwardComposeViewController : UIViewController
+@interface YSForwardComposeViewController : UIViewController <NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) YSMoment *moment;
 @end
 
 @implementation YSForwardComposeViewController {
     UITextView *_textView;
     UILabel *_mediaLabel;
+    UILabel *_progressLabel;
     UISwitch *_locationSwitch;
     UIActivityIndicatorView *_spinner;
+    NSURLSession *_session;
+    NSArray<NSURL *> *_downloadURLs;
+    NSMutableArray<NSString *> *_downloadedFiles;
+    NSUInteger _downloadIndex;
+    BOOL _isVideoDownload;
 }
 
 - (void)viewDidLoad {
@@ -109,7 +115,12 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
     _spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
     _spinner.hidesWhenStopped = YES;
 
-    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[_textView, _mediaLabel, locationRow, _spinner]];
+    _progressLabel = [[UILabel alloc] init];
+    _progressLabel.font = [UIFont systemFontOfSize:15];
+    _progressLabel.textColor = [UIColor secondaryLabelColor];
+    _progressLabel.hidden = YES;
+
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[_textView, _mediaLabel, locationRow, _progressLabel, _spinner]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 16;
     stack.translatesAutoresizingMaskIntoConstraints = NO;
@@ -170,28 +181,99 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
     if (isVideo) [urls addObject:self.moment.videoURL];
 
     NSArray<UIImage *> *fallbackImages = self.moment.fallbackImages ?: @[];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    if (urls.count == 0) {
         NSMutableArray<NSString *> *files = [NSMutableArray array];
-        if (urls.count == 0) {
-            for (UIImage *image in fallbackImages) {
-                NSData *data = UIImageJPEGRepresentation(image, 0.95);
-                if (!data) continue;
-                NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
-                                  [NSString stringWithFormat:@"%@.jpg", NSUUID.UUID.UUIDString]];
-                if ([data writeToFile:path atomically:YES]) [files addObject:path];
-            }
-        }
-        for (NSURL *url in urls) {
-            NSData *data = [NSData dataWithContentsOfURL:url];
+        for (UIImage *image in fallbackImages) {
+            NSData *data = UIImageJPEGRepresentation(image, 0.95);
             if (!data) continue;
-            NSString *ext = url.pathExtension.length > 0 ? url.pathExtension : (isVideo ? @"mp4" : @"jpg");
             NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
-                              [NSString stringWithFormat:@"%@.%@", NSUUID.UUID.UUIDString, ext]];
+                              [NSString stringWithFormat:@"%@.jpg", NSUUID.UUID.UUIDString]];
             if ([data writeToFile:path atomically:YES]) [files addObject:path];
         }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self saveFilesToPhotos:files isVideo:isVideo];
-        });
+        [self updateProgress:1.0];
+        [self saveFilesToPhotos:files isVideo:isVideo];
+        return;
+    }
+    // 逐个下载并显示进度百分比
+    _downloadURLs = urls;
+    _downloadedFiles = [NSMutableArray array];
+    _downloadIndex = 0;
+    _isVideoDownload = isVideo;
+    _session = [NSURLSession sessionWithConfiguration:
+                    [NSURLSessionConfiguration defaultSessionConfiguration]
+                                             delegate:self
+                                        delegateQueue:nil];
+    [self updateProgress:0];
+    [self startNextDownload];
+}
+
+- (void)updateProgress:(double)fraction {
+    if (fraction < 0) fraction = 0;
+    if (fraction > 1) fraction = 1;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        self->_progressLabel.hidden = NO;
+        self->_progressLabel.text = [NSString stringWithFormat:@"正在下载媒体… %d%%",
+                                     (int)lround(fraction * 100)];
+    });
+}
+
+- (void)startNextDownload {
+    if (_downloadIndex >= _downloadURLs.count) {
+        [_session finishTasksAndInvalidate];
+        _session = nil;
+        [self updateProgress:1.0];
+        [self saveFilesToPhotos:_downloadedFiles isVideo:_isVideoDownload];
+        return;
+    }
+    NSURLSessionDownloadTask *task =
+        [_session downloadTaskWithURL:_downloadURLs[_downloadIndex]];
+    [task resume];
+}
+
+- (void)URLSession:(NSURLSession *)session
+      downloadTask:(NSURLSessionDownloadTask *)downloadTask
+      didWriteData:(int64_t)bytesWritten
+ totalBytesWritten:(int64_t)totalBytesWritten
+totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+    double fileFraction = totalBytesExpectedToWrite > 0
+        ? (double)totalBytesWritten / (double)totalBytesExpectedToWrite
+        : 0;
+    double overall = _downloadURLs.count > 0
+        ? ((double)_downloadIndex + fileFraction) / (double)_downloadURLs.count
+        : fileFraction;
+    [self updateProgress:overall];
+}
+
+- (void)URLSession:(NSURLSession *)session
+      downloadTask:(NSURLSessionDownloadTask *)downloadTask
+didFinishDownloadingToURL:(NSURL *)location {
+    NSURL *sourceURL = _downloadIndex < _downloadURLs.count
+        ? _downloadURLs[_downloadIndex] : nil;
+    NSString *ext = sourceURL.pathExtension.length > 0
+        ? sourceURL.pathExtension : (_isVideoDownload ? @"mp4" : @"jpg");
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                      [NSString stringWithFormat:@"%@.%@", NSUUID.UUID.UUIDString, ext]];
+    NSError *error = nil;
+    if ([[NSFileManager defaultManager] moveItemAtURL:location
+                                                toURL:[NSURL fileURLWithPath:path]
+                                                error:&error]) {
+        [_downloadedFiles addObject:path];
+    }
+    _downloadIndex++;
+    [self updateProgress:_downloadURLs.count > 0
+        ? (double)_downloadIndex / (double)_downloadURLs.count : 1.0];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self startNextDownload];
+    });
+}
+
+- (void)URLSession:(NSURLSession *)session
+              task:(NSURLSessionTask *)task
+didCompleteWithError:(NSError *)error {
+    if (!error) return; // 成功已在 didFinishDownloadingToURL 里推进
+    _downloadIndex++;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self startNextDownload];
     });
 }
 

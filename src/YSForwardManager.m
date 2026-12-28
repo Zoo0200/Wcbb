@@ -153,6 +153,7 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
 
 @interface YSForwardComposeViewController : UIViewController <NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) YSMoment *moment;
+@property (nonatomic, assign) BOOL directMode; // 点转发直接缓存进发表页，不出确认页
 @end
 
 @implementation YSForwardComposeViewController {
@@ -166,11 +167,44 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
     NSMutableArray<NSString *> *_downloadedFiles;
     NSUInteger _downloadIndex;
     BOOL _isVideoDownload;
+    BOOL _didAutoPublish;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"转发朋友圈";
+    if (self.directMode) {
+        self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.25];
+        UIView *hud = [[UIView alloc] init];
+        hud.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.85];
+        hud.layer.cornerRadius = 14;
+        hud.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.view addSubview:hud];
+        _spinner = [[UIActivityIndicatorView alloc]
+            initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
+        _spinner.color = [UIColor whiteColor];
+        _spinner.translatesAutoresizingMaskIntoConstraints = NO;
+        [_spinner startAnimating];
+        [hud addSubview:_spinner];
+        _progressLabel = [[UILabel alloc] init];
+        _progressLabel.font = [UIFont systemFontOfSize:15];
+        _progressLabel.textColor = [UIColor whiteColor];
+        _progressLabel.textAlignment = NSTextAlignmentCenter;
+        _progressLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        [hud addSubview:_progressLabel];
+        [NSLayoutConstraint activateConstraints:@[
+            [hud.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+            [hud.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+            [hud.widthAnchor constraintEqualToConstant:170],
+            [hud.heightAnchor constraintEqualToConstant:130],
+            [_spinner.centerXAnchor constraintEqualToAnchor:hud.centerXAnchor],
+            [_spinner.topAnchor constraintEqualToAnchor:hud.topAnchor constant:28],
+            [_progressLabel.leadingAnchor constraintEqualToAnchor:hud.leadingAnchor constant:8],
+            [_progressLabel.trailingAnchor constraintEqualToAnchor:hud.trailingAnchor constant:-8],
+            [_progressLabel.topAnchor constraintEqualToAnchor:_spinner.bottomAnchor constant:14],
+        ]];
+        return;
+    }
     self.view.backgroundColor = [UIColor systemBackgroundColor];
     self.navigationItem.leftBarButtonItem =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel
@@ -239,18 +273,32 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
     ]];
 }
 
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (self.directMode && !_didAutoPublish) {
+        _didAutoPublish = YES;
+        [self publish];
+    }
+}
+
 - (void)close {
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
 - (NSString *)finalText {
-    return _textView.text ?: @"";
+    if (_textView) return _textView.text ?: @"";
+    return self.moment.text ?: @"";
+}
+
+- (BOOL)locationOn {
+    if (_locationSwitch) return _locationSwitch.on;
+    return YSPreferences.includeLocation && self.moment.locationName.length > 0;
 }
 
 /// 下载完成后直接进微信原生「分享到朋友圈」页，文案/媒体/定位都填好
 - (BOOL)openNativeComposeWithFiles:(NSArray<NSString *> *)files {
     NSString *text = [self finalText];
-    NSString *locationName = (_locationSwitch.on &&
+    NSString *locationName = ([self locationOn] &&
                               self.moment.locationName.length > 0)
         ? self.moment.locationName : nil;
     NSMutableArray<UIImage *> *images = [NSMutableArray array];
@@ -303,13 +351,21 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
         UINavigationController *nav =
             [[UINavigationController alloc] initWithRootViewController:compose];
         nav.modalPresentationStyle = UIModalPresentationFullScreen;
-        [self presentViewController:nav animated:YES completion:^{
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                         (int64_t)(0.4 * NSEC_PER_SEC)),
-                           dispatch_get_main_queue(), ^{
-                YSFillComposeView(compose.view, text, locationName, 0);
-            });
-        }];
+        UIViewController *presenter = self.presentingViewController ?: self;
+        void (^presentBlock)(void) = ^{
+            [presenter presentViewController:nav animated:YES completion:^{
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                             (int64_t)(0.4 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), ^{
+                    YSFillComposeView(compose.view, text, locationName, 0);
+                });
+            }];
+        };
+        if (presenter != self) {
+            [self dismissViewControllerAnimated:NO completion:presentBlock];
+        } else {
+            presentBlock();
+        }
         NSLog(@"[YSForward] opened native compose %@", NSStringFromClass(cls));
         return YES;
     }
@@ -358,7 +414,8 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
     if (fraction > 1) fraction = 1;
     dispatch_async(dispatch_get_main_queue(), ^{
         self->_progressLabel.hidden = NO;
-        self->_progressLabel.text = [NSString stringWithFormat:@"正在下载媒体… %d%%",
+        self->_progressLabel.text = [NSString stringWithFormat:@"正在缓存%@ %d%%",
+                                     self.moment.videoURL ? @"视频" : @"图片",
                                      (int)lround(fraction * 100)];
     });
 }
@@ -811,8 +868,10 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
 + (void)presentForwardForMoment:(YSMoment *)moment fromViewController:(UIViewController *)presenter {
     YSForwardComposeViewController *compose = [[YSForwardComposeViewController alloc] init];
     compose.moment = moment;
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:compose];
-    [presenter presentViewController:nav animated:YES completion:nil];
+    compose.directMode = YES;
+    compose.modalPresentationStyle = UIModalPresentationOverFullScreen;
+    compose.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+    [presenter presentViewController:compose animated:YES completion:nil];
 }
 
 @end

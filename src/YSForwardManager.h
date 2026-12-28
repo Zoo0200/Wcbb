@@ -10,6 +10,7 @@
 @property (nonatomic, strong) id dataItem;
 @property (nonatomic, strong) id nativePresenter;
 @property (nonatomic, strong) id locationInfo;
+@property (nonatomic, copy) NSString *sightPath;
 @end
 
 @interface YSForwardManager : NSObject

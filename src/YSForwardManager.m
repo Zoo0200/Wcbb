@@ -358,7 +358,8 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
             if (draftClass && [cls instancesRespondToSelector:initSightSel]) {
                 @try {
                     id draft = [[draftClass alloc] init];
-                    [draft setValue:videoPath forKey:@"draftItemVideoPath"];
+                    [draft setValue:(self.moment.sightPath ?: videoPath)
+                             forKey:@"draftItemVideoPath"];
                     @try { [draft setValue:videoPath forKey:@"mj_originVideoFilePath"]; }
                     @catch (__unused NSException *e) {}
                     compose = ((id (*)(id, SEL, id))objc_msgSend)(
@@ -1333,6 +1334,18 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                         id mediaItem = [firstWrap valueForKey:@"mediaItem"];
                         if (mediaItem) {
                             YSLogClassInfo([mediaItem class], @"mediaItem");
+                            SEL pathSel = NSSelectorFromString(@"pathForSightData");
+                            if ([mediaItem respondsToSelector:pathSel]) {
+                                id sightPath = ((id (*)(id, SEL))objc_msgSend)(
+                                    mediaItem, pathSel);
+                                YSLog(@"sightPath=%@ exists=%d", sightPath,
+                                      [sightPath isKindOfClass:[NSString class]] &&
+                                      [[NSFileManager defaultManager]
+                                          fileExistsAtPath:sightPath]);
+                                if ([sightPath isKindOfClass:[NSString class]]) {
+                                    moment.sightPath = sightPath;
+                                }
+                            }
                         }
                     } @catch (__unused NSException *e) {}
                 }

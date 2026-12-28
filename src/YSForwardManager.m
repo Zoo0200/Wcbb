@@ -900,6 +900,10 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                    ![string containsString:@"type["] &&
                    ![string containsString:@"://"] &&
                    ![string containsString:@"ViewController"] &&
+                   ![string hasPrefix:@"/var/"] &&
+                   ![string containsString:@"Containers/Data"] &&
+                   [string rangeOfCharacterFromSet:
+                       [[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location != NSNotFound &&
                    [[string componentsSeparatedByString:@"|"] count] <= 2 &&
                    !YSIsIdentifierLike(string)) {
             [textCandidates addObject:string];
@@ -931,6 +935,11 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                 id img = [view valueForKey:@"image"];
                 if ([img isKindOfClass:[UIImage class]]) viewImage = img;
             } @catch (__unused NSException *e) {}
+        }
+        if (!viewImage && view.layer.contents &&
+            CFGetTypeID((__bridge CFTypeRef)view.layer.contents) == CGImageGetTypeID()) {
+            viewImage = [UIImage imageWithCGImage:
+                (__bridge CGImageRef)view.layer.contents];
         }
         if (viewImage && viewImage.size.width >= 80 && viewImage.size.height >= 80 &&
             view.bounds.size.width >= 60 && fallbackImages.count < 9 &&

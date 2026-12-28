@@ -1304,6 +1304,25 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
 
 + (void)presentForwardForMoment:(YSMoment *)moment fromViewController:(UIViewController *)presenter {
     if (moment.dataItem) {
+        @try {
+            id contentObj = [moment.dataItem valueForKey:@"contentObj"];
+            YSLog(@"dataItem contentDesc=%@ contentObj=%@ locationInfo=%@",
+                  [moment.dataItem valueForKey:@"contentDesc"],
+                  contentObj ? NSStringFromClass([contentObj class]) : @"(nil)",
+                  [moment.dataItem valueForKey:@"locationInfo"]);
+            if (contentObj) {
+                YSLogClassInfo([contentObj class], @"contentObj");
+            }
+            SEL wrapsSel = NSSelectorFromString(@"getMediaWraps");
+            if ([moment.dataItem respondsToSelector:wrapsSel]) {
+                id wraps = ((id (*)(id, SEL))objc_msgSend)(moment.dataItem, wrapsSel);
+                YSLog(@"mediaWraps=%@", wraps);
+            }
+        } @catch (NSException *e) {
+            YSLog(@"dataItem inspect exception %@", e.reason);
+        }
+    }
+    if (moment.dataItem) {
         SEL imageSel = NSSelectorFromString(@"presentImageCommitViewController:wcDataItem:");
         SEL videoSel = NSSelectorFromString(
             @"presentVideoCommitViewController:backgroundView:wcDataItem:");

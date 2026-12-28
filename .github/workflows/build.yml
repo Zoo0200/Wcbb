@@ -1,1 +1,33 @@
+name: Build dylib
 
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build libYSForward.dylib
+        run: make
+      - name: Upload dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libYSForward
+          path: build/libYSForward.dylib
+      - name: Publish dylib to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view dylib > /dev/null 2>&1; then
+            gh release delete dylib --yes --cleanup-tag
+          fi
+          gh release create dylib \
+            --title "YSForward dylib（最新构建）" \
+            --notes "微信朋友圈转发插件，含总开关与转发带定位开关。注入重签版微信使用。构建提交：$GITHUB_SHA" \
+            build/libYSForward.dylib

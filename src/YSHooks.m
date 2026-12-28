@@ -263,7 +263,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.3.3", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.3.4", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -318,8 +318,21 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
     objc_setAssociatedObject(candidate, kYSMenuOrigWidthKey,
                              @(candidate.frame.size.width),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 菜单真身是父视图 WCOperateFloatView，内层加宽会被父视图裁掉，两层一起加宽
+    UIView *parent = candidate.superview;
+    BOOL widenParent = parent &&
+        fabs(parent.bounds.size.height - candidate.bounds.size.height) < 4 &&
+        parent.bounds.size.width > 70 && parent.bounds.size.width < 340;
+    if (widenParent) {
+        objc_setAssociatedObject(parent, kYSMenuOrigWidthKey,
+                                 @(parent.frame.size.width),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGRect pf = parent.frame;
+        pf.origin.x -= addWidth;
+        pf.size.width += addWidth;
+        parent.frame = pf;
+    }
     CGRect frame = candidate.frame;
-    frame.origin.x -= addWidth;
     frame.size.width += addWidth;
     candidate.frame = frame;
 
@@ -364,9 +377,18 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
             CGFloat target = orig + addWidth;
             if (orig > 0 && menu.bounds.size.width < target - 1) {
                 CGRect f = menu.frame;
-                f.origin.x -= (target - menu.bounds.size.width);
                 f.size.width = target;
                 menu.frame = f;
+            }
+            UIView *parent = menu.superview;
+            CGFloat parentOrig = [objc_getAssociatedObject(parent,
+                                    kYSMenuOrigWidthKey) doubleValue];
+            if (parent && parentOrig > 0 &&
+                parent.bounds.size.width < parentOrig + addWidth - 1) {
+                CGRect pf = parent.frame;
+                pf.origin.x -= (parentOrig + addWidth - parent.bounds.size.width);
+                pf.size.width = parentOrig + addWidth;
+                parent.frame = pf;
             }
             if (menu.bounds.size.width < addWidth + 80) return;
             btn.frame = CGRectMake(menu.bounds.size.width - addWidth, 0,

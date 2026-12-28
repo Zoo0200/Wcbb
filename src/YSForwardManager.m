@@ -349,7 +349,18 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
           locationName ?: @"(none)");
     for (Class cls in YSComposeCandidateClasses()) {
         UIViewController *compose = nil;
-        @try { compose = [[cls alloc] init]; } @catch (__unused NSException *e) {}
+        SEL initImagesSel = NSSelectorFromString(@"initWithImages:contacts:");
+        if (images.count > 0 && [cls instancesRespondToSelector:initImagesSel]) {
+            @try {
+                compose = ((id (*)(id, SEL, id, id))objc_msgSend)(
+                    [cls alloc], initImagesSel, images, nil);
+                YSLog(@"compose initWithImages count=%lu",
+                      (unsigned long)images.count);
+            } @catch (__unused NSException *e) { compose = nil; }
+        }
+        if (!compose) {
+            @try { compose = [[cls alloc] init]; } @catch (__unused NSException *e) {}
+        }
         if (!compose) continue;
         NSDictionary<NSString *, NSString *> *types = YSPropertyTypes(cls);
         for (NSString *prop in types) {
@@ -511,9 +522,19 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
     self.navigationItem.rightBarButtonItem.enabled = NO;
     [UIPasteboard generalPasteboard].string = [self finalText];
 
-    NSMutableArray<NSURL *> *urls = [NSMutableArray arrayWithArray:self.moment.imageURLs ?: @[]];
+    NSMutableArray *urls = [NSMutableArray array];
+    for (NSString *url in self.moment.imageURLs ?: @[]) {
+        [urls addObject:[url hasPrefix:@"http://"]
+            ? [@"https://" stringByAppendingString:[url substringFromIndex:7]]
+            : url];
+    }
     BOOL isVideo = self.moment.videoURL != nil;
-    if (isVideo) [urls addObject:self.moment.videoURL];
+    if (isVideo) {
+        NSString *video = self.moment.videoURL;
+        [urls addObject:[video hasPrefix:@"http://"]
+            ? [@"https://" stringByAppendingString:[video substringFromIndex:7]]
+            : video];
+    }
 
     NSArray<UIImage *> *fallbackImages = self.moment.fallbackImages ?: @[];
     if (urls.count == 0) {
@@ -804,6 +825,10 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                    ![string containsString:@"baseClass"] && ![string containsString:@"; frame"] &&
                    ![string containsString:@"sessionid"] &&
                    ![string containsString:@"emoticon_"] &&
+                   ![string containsString:@"url["] &&
+                   ![string containsString:@"type["] &&
+                   ![string containsString:@"://"] &&
+                   ![string containsString:@"ViewController"] &&
                    !YSIsIdentifierLike(string)) {
             [textCandidates addObject:string];
         }
@@ -920,18 +945,23 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     // 文案优先级：模型 desc 解析 > 界面文案标签 > 其他字符串候选
     NSString *bestText = parsedText ?: @"";
     if ([bestText hasPrefix:@"<"] || [bestText containsString:@"baseClass"] ||
-        [bestText containsString:@"sessionid"] || YSIsIdentifierLike(bestText)) {
+        [bestText containsString:@"sessionid"] || [bestText containsString:@"url["] ||
+        [bestText containsString:@"://"] ||
+        [bestText containsString:@"ViewController"] ||
+        YSIsIdentifierLike(bestText)) {
         bestText = @"";
     }
-    if (bestText.length == 0) {
+    {   // 界面可见文案最可靠，优先于模型解析
+        NSString *labelBest = @"";
         for (NSString *candidate in labelCandidates) {
             if ([candidate hasPrefix:@"<"] || [candidate containsString:@"baseClass"] ||
                 YSIsIdentifierLike(candidate) ||
                 [candidate containsString:@"分钟前"] || [candidate containsString:@"小时前"] ||
                 [candidate containsString:@"昨天"] || [candidate isEqualToString:@"赞"] ||
                 [candidate isEqualToString:@"评论"] || [candidate containsString:@"wxid_"]) continue;
-            if (candidate.length > bestText.length) bestText = candidate;
+            if (candidate.length > labelBest.length) labelBest = candidate;
         }
+        if (labelBest.length > 0) bestText = labelBest;
     }
     if (bestText.length == 0) {
         for (NSString *candidate in textCandidates) {
@@ -940,6 +970,17 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         }
     }
 
+    if (!parsedLocation) {
+        for (NSString *candidate in labelCandidates) {
+            if ([candidate containsString:@"·"] && candidate.length >= 3 &&
+                candidate.length <= 40 &&
+                ![candidate containsString:@"分钟"] &&
+                ![candidate containsString:@"小时"]) {
+                parsedLocation = candidate;
+                break;
+            }
+        }
+    }
     YSLastDiagnostic = [NSString stringWithFormat:@"cell=%@ 扫描=%lu 文案=%lu字 图片URL=%lu 视频=%@ 界面图=%lu 类=%@",
                         NSStringFromClass([cell class]), (unsigned long)scanned,
                         (unsigned long)bestText.length, (unsigned long)images.count,
@@ -955,7 +996,21 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     }
     YSMoment *moment = [[YSMoment alloc] init];
     moment.text = bestText;
-    moment.imageURLs = images;
+    NSMutableArray *deduped = [NSMutableArray array];
+    NSMutableDictionary *byKey = [NSMutableDictionary dictionary];
+    for (NSString *url in images) {
+        NSString *key = [url stringByDeletingLastPathComponent];
+        NSString *existing = byKey[key];
+        if (!existing) {
+            byKey[key] = url;
+            [deduped addObject:url];
+        } else if ([existing hasSuffix:@"/2000"] && [url hasSuffix:@"/0"]) {
+            [deduped replaceObjectAtIndex:[deduped indexOfObject:existing]
+                                withObject:url];
+            byKey[key] = url;
+        }
+    }
+    moment.imageURLs = deduped;
     moment.videoURL = videoURL;
     moment.fallbackImages = fallbackImages;
     moment.locationName = parsedLocation;
@@ -995,7 +1050,21 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
             }
         }
     }
-    moment.imageURLs = images;
+    NSMutableArray *deduped = [NSMutableArray array];
+    NSMutableDictionary *byKey = [NSMutableDictionary dictionary];
+    for (NSString *url in images) {
+        NSString *key = [url stringByDeletingLastPathComponent];
+        NSString *existing = byKey[key];
+        if (!existing) {
+            byKey[key] = url;
+            [deduped addObject:url];
+        } else if ([existing hasSuffix:@"/2000"] && [url hasSuffix:@"/0"]) {
+            [deduped replaceObjectAtIndex:[deduped indexOfObject:existing]
+                                withObject:url];
+            byKey[key] = url;
+        }
+    }
+    moment.imageURLs = deduped;
 
     id location = YSFirstValue(model, YSAdapterLocationKeys, YS_COUNT(YSAdapterLocationKeys));
     if ([location isKindOfClass:[NSString class]]) {

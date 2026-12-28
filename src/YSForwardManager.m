@@ -1325,6 +1325,11 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
             if ([moment.dataItem respondsToSelector:wrapsSel]) {
                 id wraps = ((id (*)(id, SEL))objc_msgSend)(moment.dataItem, wrapsSel);
                 YSLog(@"mediaWraps=%@", wraps);
+                id firstWrap = [wraps isKindOfClass:[NSArray class]]
+                    ? ((NSArray *)wraps).firstObject : nil;
+                if (firstWrap) {
+                    YSLogClassInfo([firstWrap class], @"mediaWrap");
+                }
             }
         } @catch (NSException *e) {
             YSLog(@"dataItem inspect exception %@", e.reason);

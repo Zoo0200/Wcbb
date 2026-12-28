@@ -131,7 +131,31 @@ static UITableView *YSFindTableView(UIView *view) {
         }
         if (indexPath) cell = [YSLastTimelineTableView cellForRowAtIndexPath:indexPath];
     }
-    [menu removeFromSuperview];
+    // 先模拟再点一次「··」让微信自己关菜单，避免状态错乱下次点不开
+    if (cell) {
+        NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:cell];
+        while (stack.count > 0) {
+            UIView *view = stack.lastObject;
+            [stack removeLastObject];
+            if ([view isKindOfClass:[UIButton class]] && view != sender) {
+                CGRect vf = [view convertRect:view.bounds toView:cell];
+                if (vf.size.width >= 28 && vf.size.width <= 64 &&
+                    vf.size.height >= 20 && vf.size.height <= 44 &&
+                    CGRectGetMaxX(vf) > cell.bounds.size.width - 24 &&
+                    CGRectGetMaxY(vf) > cell.bounds.size.height - 64) {
+                    [(UIButton *)view sendActionsForControlEvents:
+                        UIControlEventTouchUpInside];
+                    break;
+                }
+            }
+            [stack addObjectsFromArray:view.subviews];
+        }
+    }
+    if (menu) {
+        objc_setAssociatedObject(menu, kYSMenuInjectedKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (menu.superview) [menu removeFromSuperview];
+    }
     UIViewController *presenter = YSLastTimelineVC;
     if (!cell || !presenter) return;
     YSMoment *moment = [YSForwardManager momentFromCell:cell];
@@ -237,7 +261,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.2.7", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.2.8", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     NSLog(@"[YSForward] registered to WCPluginsMgr");
 }
@@ -277,6 +301,9 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
         }
     }
 
+    for (UIView *sub in [candidate.subviews copy]) {
+        if (sub.tag == 9911 || sub.tag == 9912) [sub removeFromSuperview];
+    }
     CGFloat addWidth = 58;
     CGRect frame = candidate.frame;
     frame.origin.x -= addWidth;
@@ -286,12 +313,14 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
     UIView *line = [[UIView alloc] initWithFrame:
         CGRectMake(candidate.bounds.size.width - addWidth, 8, 0.5,
                    candidate.bounds.size.height - 16)];
+    line.tag = 9911;
     line.backgroundColor = [UIColor colorWithWhite:0 alpha:0.12];
     line.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
                             UIViewAutoresizingFlexibleHeight;
     [candidate addSubview:line];
 
     UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    button.tag = 9912;
     button.frame = CGRectMake(candidate.bounds.size.width - addWidth, 0,
                               addWidth, candidate.bounds.size.height);
     button.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
@@ -305,22 +334,27 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
     objc_setAssociatedObject(button, kYSMenuViewKey, candidate, OBJC_ASSOCIATION_ASSIGN);
     [candidate addSubview:button];
 
-    // 微信菜单有展开动画，动画若把宽度改回去，延迟再补一次
+    // 微信菜单有展开动画，动画期间多次把「转发」钉回右端，避免和「评论」重叠
     __weak UIView *weakCandidate = candidate;
     __weak UIButton *weakButton = button;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        UIView *menu = weakCandidate;
-        UIButton *btn = weakButton;
-        if (!menu || !btn || btn.superview != menu) return;
-        if (CGRectGetMaxX(btn.frame) > menu.bounds.size.width + 1) {
-            CGFloat need = CGRectGetMaxX(btn.frame) - menu.bounds.size.width;
-            CGRect f = menu.frame;
-            f.origin.x -= need;
-            f.size.width += need;
-            menu.frame = f;
-        }
-    });
+    __weak UIView *weakLine = line;
+    for (NSNumber *delay in @[@0.08, @0.2, @0.4, @0.7]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIView *menu = weakCandidate;
+            UIButton *btn = weakButton;
+            UIView *ln = weakLine;
+            if (!menu || !btn || btn.superview != menu) return;
+            if (menu.bounds.size.width < addWidth + 80) return;
+            btn.frame = CGRectMake(menu.bounds.size.width - addWidth, 0,
+                                   addWidth, menu.bounds.size.height);
+            if (ln && ln.superview == menu) {
+                ln.frame = CGRectMake(menu.bounds.size.width - addWidth, 8, 0.5,
+                                      menu.bounds.size.height - 16);
+            }
+        });
+    }
 }
 
 static void (*YSOriginalAddSubview)(id, SEL, UIView *);

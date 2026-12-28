@@ -2,6 +2,7 @@
 #import "YSAdapter.h"
 #import "YSPreferences.h"
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 @implementation YSMoment
 @end
@@ -336,18 +337,59 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
                                 [lower containsString:@"filepath"])) {
                         [compose setValue:videoPath forKey:prop];
                     }
-                } else if ([type containsString:@"Array"]) {
-                    if (images.count > 0 &&
-                        ([lower containsString:@"image"] ||
-                         [lower containsString:@"photo"] ||
-                         [lower containsString:@"media"])) {
+                } else if ([lower containsString:@"image"] ||
+                           [lower containsString:@"photo"] ||
+                           [lower containsString:@"media"] ||
+                           [lower containsString:@"asset"]) {
+                    if (images.count > 0) {
                         [compose setValue:images forKey:prop];
-                    } else if (videoPath && [lower containsString:@"media"]) {
+                    } else if (videoPath) {
                         [compose setValue:@[videoPath] forKey:prop];
+                    }
+                } else if (locationName &&
+                           ([lower containsString:@"location"] ||
+                            [lower containsString:@"poi"]) &&
+                           type.length > 0 &&
+                           ![type isEqualToString:@"NSString"]) {
+                    Class locClass = NSClassFromString(type);
+                    if (locClass) {
+                        id loc = [[locClass alloc] init];
+                        NSDictionary *locTypes = YSPropertyTypes(locClass);
+                        for (NSString *locProp in locTypes) {
+                            NSString *locLower = locProp.lowercaseString;
+                            if ([locTypes[locProp] isEqualToString:@"NSString"] &&
+                                ([locLower containsString:@"name"] ||
+                                 [locLower containsString:@"title"] ||
+                                 [locLower containsString:@"address"])) {
+                                @try { [loc setValue:locationName forKey:locProp]; }
+                                @catch (__unused NSException *e) {}
+                            }
+                        }
+                        [compose setValue:loc forKey:prop];
                     }
                 }
             } @catch (__unused NSException *e) {}
         }
+        for (NSString *selName in @[@"addImages:", @"addImage:", @"addMedia:",
+                                    @"setImages:", @"setMediaList:", @"addPhotos:"]) {
+            SEL sel = NSSelectorFromString(selName);
+            if ([compose respondsToSelector:sel]) {
+                @try {
+                    id arg = [selName hasSuffix:@"Image:"] && images.count > 0
+                        ? images.firstObject : (id)images;
+                    ((void (*)(id, SEL, id))objc_msgSend)(compose, sel, arg);
+                } @catch (__unused NSException *e) {}
+            }
+        }
+        // 诊断：媒体没添加上时把发表页类名+属性复制到剪贴板，方便发给作者调适配
+        NSMutableString *diag = [NSMutableString stringWithFormat:
+            @"compose=%@ props:", NSStringFromClass(cls)];
+        for (NSString *prop in [types.allKeys sortedArrayUsingSelector:
+                                @selector(compare:)]) {
+            [diag appendFormat:@" %@:%@", prop, types[prop]];
+        }
+        [UIPasteboard generalPasteboard].string = diag;
+        NSLog(@"[YSForward] %@", diag);
         UINavigationController *nav =
             [[UINavigationController alloc] initWithRootViewController:compose];
         nav.modalPresentationStyle = UIModalPresentationFullScreen;
@@ -660,7 +702,8 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         } else if (string.length >= 4 && string.length < 500 && ![string hasPrefix:@"http"] &&
                    ![string hasPrefix:@"{"] && ![string containsString:@"wxid_"] &&
                    ![string containsString:@"createTime:"] && ![string containsString:@"likeCount:"] &&
-                   ![string containsString:@"idx:"]) {
+                   ![string containsString:@"idx:"] && ![string hasPrefix:@"<"] &&
+                   ![string containsString:@"baseClass"] && ![string containsString:@"; frame"]) {
             [textCandidates addObject:string];
         }
     };
@@ -775,9 +818,11 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
 
     // 文案优先级：模型 desc 解析 > 界面文案标签 > 其他字符串候选
     NSString *bestText = parsedText ?: @"";
+    if ([bestText hasPrefix:@"<"] || [bestText containsString:@"baseClass"]) bestText = @"";
     if (bestText.length == 0) {
         for (NSString *candidate in labelCandidates) {
-            if ([candidate containsString:@"分钟前"] || [candidate containsString:@"小时前"] ||
+            if ([candidate hasPrefix:@"<"] || [candidate containsString:@"baseClass"] ||
+                [candidate containsString:@"分钟前"] || [candidate containsString:@"小时前"] ||
                 [candidate containsString:@"昨天"] || [candidate isEqualToString:@"赞"] ||
                 [candidate isEqualToString:@"评论"] || [candidate containsString:@"wxid_"]) continue;
             if (candidate.length > bestText.length) bestText = candidate;

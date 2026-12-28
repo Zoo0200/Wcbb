@@ -113,7 +113,18 @@ static UITableView *YSFindTableView(UIView *view) {
 
 static void YSInstallOnViewController(UIViewController *vc) {
     BOOL isTimeLine = YSClassNameMatches(vc, YSAdapterTimeLineVCNames, YS_COUNT(YSAdapterTimeLineVCNames));
-    BOOL isSetting = YSClassNameMatches(vc, YSAdapterSettingVCNames, YS_COUNT(YSAdapterSettingVCNames));
+    // 设置页必须精确命中微信自己的设置 VC，且标题为「设置」，
+    // 否则其他插件的设置页（如黄白助手）也会被塞入入口并遮挡其功能。
+    BOOL isSetting = NO;
+    {
+        NSString *className = NSStringFromClass([vc class]);
+        for (NSUInteger i = 0; i < YS_COUNT(YSAdapterSettingVCNames); i++) {
+            if ([className isEqualToString:YSAdapterSettingVCNames[i]]) { isSetting = YES; break; }
+        }
+        if (isSetting && vc.title.length > 0 && ![vc.title isEqualToString:@"设置"]) {
+            isSetting = NO;
+        }
+    }
     if (!isTimeLine && !isSetting) return;
 
     // 设置入口：只放在「我 → 设置」页列表顶部一行「朋友圈转发」，

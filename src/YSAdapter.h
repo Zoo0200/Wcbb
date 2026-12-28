@@ -22,7 +22,6 @@ static NSString *const YSAdapterSettingVCNames[] = {
     @"SettingViewController",
     @"WCSettingViewController",
     @"MMSettingViewController",
-    @"Setting",
 };
 
 /// 从 cell 上取数据模型的 KVC key 候选

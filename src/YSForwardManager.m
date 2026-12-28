@@ -1042,9 +1042,14 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     NSMutableArray<NSNumber *> *depths = [NSMutableArray array];
     for (id root in roots) { [queue addObject:root]; [depths addObject:@0]; }
     NSMutableSet *visited = [NSMutableSet set];
+    __block id capturedDataItem = nil;
     NSUInteger scanned = 0;
     while (queue.count > 0 && scanned < 600) {
         id object = queue.firstObject;
+        if (!capturedDataItem &&
+            [NSStringFromClass([object class]) isEqualToString:@"WCDataItem"]) {
+            capturedDataItem = object;
+        }
         NSUInteger depth = depths.firstObject.unsignedIntegerValue;
         [queue removeObjectAtIndex:0];
         [depths removeObjectAtIndex:0];
@@ -1210,6 +1215,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     moment.videoURL = videoURL;
     moment.fallbackImages = fallbackImages;
     moment.locationName = parsedLocation;
+    moment.dataItem = capturedDataItem;
     return moment;
 }
 
@@ -1287,6 +1293,29 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
 + (NSString *)lastDiagnostic { return YSLastDiagnostic ?: @"无"; }
 
 + (void)presentForwardForMoment:(YSMoment *)moment fromViewController:(UIViewController *)presenter {
+    if (moment.dataItem) {
+        SEL imageSel = NSSelectorFromString(@"presentImageCommitViewController:wcDataItem:");
+        SEL videoSel = NSSelectorFromString(
+            @"presentVideoCommitViewController:backgroundView:wcDataItem:");
+        YSLog(@"native present check image=%d video=%d hasVideo=%d",
+              [presenter respondsToSelector:imageSel],
+              [presenter respondsToSelector:videoSel],
+              moment.videoURL != nil);
+        @try {
+            if (moment.videoURL && [presenter respondsToSelector:videoSel]) {
+                ((void (*)(id, SEL, id, id, id))objc_msgSend)(
+                    presenter, videoSel, presenter, nil, moment.dataItem);
+                return;
+            }
+            if ([presenter respondsToSelector:imageSel]) {
+                ((void (*)(id, SEL, id, id))objc_msgSend)(
+                    presenter, imageSel, presenter, moment.dataItem);
+                return;
+            }
+        } @catch (NSException *e) {
+            YSLog(@"native present exception %@", e.reason);
+        }
+    }
     YSForwardComposeViewController *compose = [[YSForwardComposeViewController alloc] init];
     compose.moment = moment;
     compose.directMode = YES;

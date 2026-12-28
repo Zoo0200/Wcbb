@@ -7,6 +7,7 @@
 @property (nonatomic, strong) NSURL *videoURL;
 @property (nonatomic, copy) NSString *locationName;
 @property (nonatomic, copy) NSArray<UIImage *> *fallbackImages;
+@property (nonatomic, strong) id dataItem;
 @end
 
 @interface YSForwardManager : NSObject

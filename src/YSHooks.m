@@ -180,11 +180,14 @@ static void YSViewDidAppear(id self, SEL _cmd, BOOL animated) {
             UIViewController *vc = (UIViewController *)self;
             // 诊断提示：注入成功且被主程序加载，打开微信就会弹一次。
             // 没弹 = dylib 没被加载（注入方式问题）；弹了但朋友圈没反应 = 类名适配问题。
-            if (!YSLoadAlertShown && vc.view.window) {
+            NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+            if (!YSLoadAlertShown && vc.view.window &&
+                ![defaults boolForKey:@"YSForward.loadAlertShown"]) {
                 YSLoadAlertShown = YES;
+                [defaults setBool:YES forKey:@"YSForward.loadAlertShown"];
                 UIAlertController *alert =
                     [UIAlertController alertControllerWithTitle:@"YSForward 已加载"
-                                                        message:@"朋友圈转发插件注入成功。去朋友圈长按图文/视频试试转发，右上角有「转发设置」。"
+                                                        message:@"朋友圈转发插件注入成功。\n作者：暴暴\n去朋友圈长按图文/视频试试转发，开关在「我 → 设置」顶部。"
                                                  preferredStyle:UIAlertControllerStyleAlert];
                 [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
                 [vc presentViewController:alert animated:YES completion:nil];

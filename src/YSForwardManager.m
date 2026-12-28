@@ -292,7 +292,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     NSMutableArray<NSString *> *textCandidates = [NSMutableArray array];
     NSMutableArray<NSURL *> *images = [NSMutableArray array];
     NSMutableSet<NSString *> *seenURLs = [NSMutableSet set];
-    NSURL *videoURL = nil;
+    __block NSURL *videoURL = nil;
     NSMutableArray<UIImage *> *fallbackImages = [NSMutableArray array];
     NSMutableArray<NSString *> *classNames = [NSMutableArray array];
     NSMutableArray *roots = [NSMutableArray array];

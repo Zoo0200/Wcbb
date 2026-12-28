@@ -487,7 +487,8 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             @catch (__unused NSException *e) {}
                         }
                     }
-                    [compose setValue:poi forKey:@"poiInfo"];
+                    [compose setValue:(self.moment.locationInfo ?: poi)
+                               forKey:@"poiInfo"];
                     [compose setValue:@YES forKey:@"bShowLocation"];
                     YSLog(@"poiInfo set %@", locationName);
                 }
@@ -1306,6 +1307,11 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     if (moment.dataItem) {
         @try {
             id contentObj = [moment.dataItem valueForKey:@"contentObj"];
+            NSString *nativeDesc = [moment.dataItem valueForKey:@"contentDesc"];
+            if ([nativeDesc isKindOfClass:[NSString class]] && nativeDesc.length > 0) {
+                moment.text = nativeDesc;
+            }
+            moment.locationInfo = [moment.dataItem valueForKey:@"locationInfo"];
             YSLog(@"dataItem contentDesc=%@ contentObj=%@ locationInfo=%@",
                   [moment.dataItem valueForKey:@"contentDesc"],
                   contentObj ? NSStringFromClass([contentObj class]) : @"(nil)",

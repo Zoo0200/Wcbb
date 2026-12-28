@@ -9,6 +9,7 @@
 @property (nonatomic, copy) NSArray<UIImage *> *fallbackImages;
 @property (nonatomic, strong) id dataItem;
 @property (nonatomic, strong) id nativePresenter;
+@property (nonatomic, strong) id locationInfo;
 @end
 
 @interface YSForwardManager : NSObject

@@ -12,6 +12,7 @@ static BOOL YSRegisteredToWCPlugins = NO;
 static const void *kYSGestureInstalledKey = &kYSGestureInstalledKey;
 static const void *kYSSettingsButtonKey = &kYSSettingsButtonKey;
 static const void *kYSMenuInjectedKey = &kYSMenuInjectedKey;
+static const void *kYSMenuOrigWidthKey = &kYSMenuOrigWidthKey;
 static const void *kYSMenuCellKey = &kYSMenuCellKey;
 static const void *kYSMenuViewKey = &kYSMenuViewKey;
 static __weak UITableView *YSLastTimelineTableView = nil;
@@ -262,7 +263,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.2.9", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.3.0", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -308,6 +309,9 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
         if (sub.tag == 9911 || sub.tag == 9912) [sub removeFromSuperview];
     }
     CGFloat addWidth = 58;
+    objc_setAssociatedObject(candidate, kYSMenuOrigWidthKey,
+                             @(candidate.frame.size.width),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     CGRect frame = candidate.frame;
     frame.origin.x -= addWidth;
     frame.size.width += addWidth;
@@ -349,6 +353,15 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
             UIButton *btn = weakButton;
             UIView *ln = weakLine;
             if (!menu || !btn || btn.superview != menu) return;
+            CGFloat orig = [objc_getAssociatedObject(menu, kYSMenuOrigWidthKey)
+                            doubleValue];
+            CGFloat target = orig + addWidth;
+            if (orig > 0 && menu.bounds.size.width < target - 1) {
+                CGRect f = menu.frame;
+                f.origin.x -= (target - menu.bounds.size.width);
+                f.size.width = target;
+                menu.frame = f;
+            }
             if (menu.bounds.size.width < addWidth + 80) return;
             btn.frame = CGRectMake(menu.bounds.size.width - addWidth, 0,
                                    addWidth, menu.bounds.size.height);

@@ -342,10 +342,11 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
                                 [lower containsString:@"filepath"])) {
                         [compose setValue:videoPath forKey:prop];
                     }
-                } else if ([lower containsString:@"image"] ||
-                           [lower containsString:@"photo"] ||
-                           [lower containsString:@"media"] ||
-                           [lower containsString:@"asset"]) {
+                } else if ([type containsString:@"Array"] &&
+                           ([lower containsString:@"image"] ||
+                            [lower containsString:@"photo"] ||
+                            [lower containsString:@"media"] ||
+                            [lower containsString:@"asset"])) {
                     if (images.count > 0) {
                         [compose setValue:images forKey:prop];
                     } else if (videoPath) {
@@ -354,8 +355,9 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
                 } else if (locationName &&
                            ([lower containsString:@"location"] ||
                             [lower containsString:@"poi"]) &&
-                           type.length > 0 &&
-                           ![type isEqualToString:@"NSString"]) {
+                           ([type containsString:@"Location"] ||
+                            [type containsString:@"POI"] ||
+                            [type containsString:@"Poi"])) {
                     Class locClass = NSClassFromString(type);
                     if (locClass) {
                         id loc = [[locClass alloc] init];
@@ -374,17 +376,6 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
                     }
                 }
             } @catch (__unused NSException *e) {}
-        }
-        for (NSString *selName in @[@"addImages:", @"addImage:", @"addMedia:",
-                                    @"setImages:", @"setMediaList:", @"addPhotos:"]) {
-            SEL sel = NSSelectorFromString(selName);
-            if ([compose respondsToSelector:sel]) {
-                @try {
-                    id arg = [selName hasSuffix:@"Image:"] && images.count > 0
-                        ? images.firstObject : (id)images;
-                    ((void (*)(id, SEL, id))objc_msgSend)(compose, sel, arg);
-                } @catch (__unused NSException *e) {}
-            }
         }
         // 诊断：媒体没添加上时把发表页类名+属性复制到剪贴板，方便发给作者调适配
         NSMutableString *diag = [NSMutableString stringWithFormat:

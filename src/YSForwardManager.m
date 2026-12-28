@@ -45,6 +45,112 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
 
 #pragma mark - 转发确认页
 
+/// 找微信原生朋友圈发表页类：先适配表，再全类扫描按名字打分
+static NSArray<Class> *YSComposeCandidateClasses(void) {
+    NSMutableArray<Class> *result = [NSMutableArray array];
+    for (NSUInteger i = 0; i < YS_COUNT(YSAdapterComposeVCNames); i++) {
+        Class cls = NSClassFromString(YSAdapterComposeVCNames[i]);
+        if (cls && [cls isSubclassOfClass:[UIViewController class]] &&
+            ![result containsObject:cls]) {
+            [result addObject:cls];
+        }
+    }
+    int total = objc_getClassList(NULL, 0);
+    if (total <= 0) return result;
+    Class *classes = (Class *)malloc(sizeof(Class) * total);
+    total = objc_getClassList(classes, total);
+    NSMutableArray<NSArray *> *scored = [NSMutableArray array];
+    for (int i = 0; i < total; i++) {
+        Class cls = classes[i];
+        NSString *name = NSStringFromClass(cls);
+        if (![name containsString:@"ViewController"]) continue;
+        BOOL hit = [name containsString:@"NewCommit"] ||
+                   [name containsString:@"Commit"] ||
+                   [name containsString:@"SnsCompose"] ||
+                   [name containsString:@"MomentCompose"] ||
+                   [name containsString:@"SnsUpload"];
+        if (!hit) continue;
+        if ([name containsString:@"Setting"] || [name containsString:@"Comment"] ||
+            [name containsString:@"Detail"] || [name containsString:@"List"]) continue;
+        if (![cls isSubclassOfClass:[UIViewController class]]) continue;
+        if ([result containsObject:cls]) continue;
+        NSInteger score = 0;
+        if ([name containsString:@"NewCommit"]) score += 100;
+        if ([name hasPrefix:@"WC"]) score += 30;
+        if ([name containsString:@"Sns"]) score += 20;
+        if ([name containsString:@"Commit"]) score += 10;
+        [scored addObject:@[@(score), cls]];
+    }
+    free(classes);
+    [scored sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
+        return [b[0] compare:a[0]];
+    }];
+    for (NSArray *entry in scored) {
+        if (result.count >= 5) break;
+        [result addObject:entry[1]];
+    }
+    return result;
+}
+
+/// 类及其父类（到 UIViewController 为止）的属性名 -> 类型名
+static NSDictionary<NSString *, NSString *> *YSPropertyTypes(Class cls) {
+    NSMutableDictionary *types = [NSMutableDictionary dictionary];
+    Class walk = cls;
+    while (walk && walk != [UIViewController class] && walk != [NSObject class]) {
+        unsigned int count = 0;
+        objc_property_t *props = class_copyPropertyList(walk, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            NSString *name = [NSString stringWithUTF8String:property_getName(props[i])];
+            const char *attrs = property_getAttributes(props[i]);
+            NSString *type = @"";
+            if (attrs) {
+                NSString *attrString = [NSString stringWithUTF8String:attrs];
+                NSRange quote1 = [attrString rangeOfString:@"\""];
+                if (quote1.location != NSNotFound) {
+                    NSString *rest = [attrString substringFromIndex:quote1.location + 1];
+                    NSRange quote2 = [rest rangeOfString:@"\""];
+                    if (quote2.location != NSNotFound) {
+                        type = [rest substringToIndex:quote2.location];
+                    }
+                }
+            }
+            if (!types[name]) types[name] = type;
+        }
+        free(props);
+        walk = class_getSuperclass(walk);
+    }
+    return types;
+}
+
+static void YSFillComposeView(UIView *view, NSString *text, NSString *locationName,
+                              NSUInteger depth) {
+    if (!view || depth > 8) return;
+    if ([view isKindOfClass:[UITextView class]]) {
+        UITextView *textView = (UITextView *)view;
+        if (text.length > 0 && textView.text.length == 0) {
+            textView.text = text;
+            UIResponder *responder = textView.nextResponder;
+            while (responder) {
+                if ([responder respondsToSelector:@selector(textViewDidChange:)]) {
+                    [(id)responder textViewDidChange:textView];
+                    break;
+                }
+                responder = responder.nextResponder;
+            }
+        }
+    }
+    if (locationName.length > 0 && [view isKindOfClass:[UILabel class]]) {
+        UILabel *label = (UILabel *)view;
+        if ([label.text isEqualToString:@"自选位置"] ||
+            [label.text isEqualToString:@"所在位置"]) {
+            label.text = locationName;
+        }
+    }
+    for (UIView *subview in view.subviews) {
+        YSFillComposeView(subview, text, locationName, depth + 1);
+    }
+}
+
 @interface YSForwardComposeViewController : UIViewController <NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) YSMoment *moment;
 @end
@@ -88,9 +194,9 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
     _mediaLabel.font = [UIFont systemFontOfSize:14];
     _mediaLabel.textColor = [UIColor secondaryLabelColor];
     if (self.moment.videoURL) {
-        _mediaLabel.text = @"包含 1 个视频，发表时会下载并打开分享（不存相册），文案自动复制";
+        _mediaLabel.text = @"包含 1 个视频，发表时会下载后直接打开朋友圈发表页（不存相册）";
     } else {
-        _mediaLabel.text = [NSString stringWithFormat:@"包含 %lu 张图片，发表时会下载并打开分享（不存相册），文案自动复制",
+        _mediaLabel.text = [NSString stringWithFormat:@"包含 %lu 张图片，发表时会下载后直接打开朋友圈发表页（不存相册）",
                             (unsigned long)MAX(self.moment.imageURLs.count, self.moment.fallbackImages.count)];
     }
 
@@ -138,39 +244,80 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
 }
 
 - (NSString *)finalText {
-    NSString *text = _textView.text ?: @"";
-    if (_locationSwitch.on && self.moment.locationName.length > 0) {
-        // 原生发表页定位字段适配前，先把定位以文案形式带上，不丢信息
-        text = [text stringByAppendingFormat:@"\n📍%@", self.moment.locationName];
-    }
-    return text;
+    return _textView.text ?: @"";
 }
 
-/// 尝试跳微信原生发表页；类不存在/实例化失败返回 NO，走下载分享兜底
-- (BOOL)tryNativeCompose {
-    for (NSUInteger i = 0; i < YS_COUNT(YSAdapterComposeVCNames); i++) {
-        Class cls = NSClassFromString(YSAdapterComposeVCNames[i]);
-        if (!cls || ![cls isSubclassOfClass:[UIViewController class]]) continue;
-        UIViewController *compose = [[cls alloc] init];
-        if (!compose) continue;
-        // 常见属性名逐个尝试注入，注入不上也不影响页面打开
-        @try { [compose setValue:[self finalText] forKey:@"text"]; } @catch (__unused NSException *e) {}
-        @try { [compose setValue:[self finalText] forKey:@"contentDesc"]; } @catch (__unused NSException *e) {}
-        if (_locationSwitch.on && self.moment.locationName.length > 0) {
-            @try { [compose setValue:self.moment.locationName forKey:@"locationName"]; } @catch (__unused NSException *e) {}
+/// 下载完成后直接进微信原生「分享到朋友圈」页，文案/媒体/定位都填好
+- (BOOL)openNativeComposeWithFiles:(NSArray<NSString *> *)files {
+    NSString *text = [self finalText];
+    NSString *locationName = (_locationSwitch.on &&
+                              self.moment.locationName.length > 0)
+        ? self.moment.locationName : nil;
+    NSMutableArray<UIImage *> *images = [NSMutableArray array];
+    NSString *videoPath = nil;
+    for (NSString *path in files) {
+        NSString *ext = path.pathExtension.lowercaseString;
+        if ([@[@"mp4", @"mov", @"m4v"] containsObject:ext]) {
+            videoPath = path;
+        } else {
+            UIImage *image = [UIImage imageWithContentsOfFile:path];
+            if (image) [images addObject:image];
         }
-        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:compose];
+    }
+    for (Class cls in YSComposeCandidateClasses()) {
+        UIViewController *compose = nil;
+        @try { compose = [[cls alloc] init]; } @catch (__unused NSException *e) {}
+        if (!compose) continue;
+        NSDictionary<NSString *, NSString *> *types = YSPropertyTypes(cls);
+        for (NSString *prop in types) {
+            NSString *type = types[prop];
+            NSString *lower = prop.lowercaseString;
+            @try {
+                if ([type isEqualToString:@"NSString"]) {
+                    if ([lower isEqualToString:@"text"] ||
+                        [lower containsString:@"contentdesc"] ||
+                        [lower isEqualToString:@"desc"] ||
+                        [lower isEqualToString:@"content"]) {
+                        [compose setValue:text forKey:prop];
+                    } else if (locationName &&
+                               ([lower containsString:@"locationname"] ||
+                                [lower containsString:@"poiname"])) {
+                        [compose setValue:locationName forKey:prop];
+                    } else if (videoPath &&
+                               ([lower containsString:@"videopath"] ||
+                                [lower containsString:@"filepath"])) {
+                        [compose setValue:videoPath forKey:prop];
+                    }
+                } else if ([type containsString:@"Array"]) {
+                    if (images.count > 0 &&
+                        ([lower containsString:@"image"] ||
+                         [lower containsString:@"photo"] ||
+                         [lower containsString:@"media"])) {
+                        [compose setValue:images forKey:prop];
+                    } else if (videoPath && [lower containsString:@"media"]) {
+                        [compose setValue:@[videoPath] forKey:prop];
+                    }
+                }
+            } @catch (__unused NSException *e) {}
+        }
+        UINavigationController *nav =
+            [[UINavigationController alloc] initWithRootViewController:compose];
         nav.modalPresentationStyle = UIModalPresentationFullScreen;
-        [self presentViewController:nav animated:YES completion:nil];
+        [self presentViewController:nav animated:YES completion:^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                         (int64_t)(0.4 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                YSFillComposeView(compose.view, text, locationName, 0);
+            });
+        }];
+        NSLog(@"[YSForward] opened native compose %@", NSStringFromClass(cls));
         return YES;
     }
     return NO;
 }
 
 - (void)publish {
-    if ([self tryNativeCompose]) return;
-
-    // 兜底：媒体下载后打开系统分享（不存相册）+ 文案进剪贴板
+    // 先下载媒体（带进度），下完直接进微信原生发表页，不存相册
     [_spinner startAnimating];
     self.navigationItem.rightBarButtonItem.enabled = NO;
     [UIPasteboard generalPasteboard].string = [self finalText];
@@ -190,7 +337,7 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
             if ([data writeToFile:path atomically:YES]) [files addObject:path];
         }
         [self updateProgress:1.0];
-        [self presentShareForFiles:files];
+        [self finishWithFiles:files];
         return;
     }
     // 逐个下载并显示进度百分比
@@ -221,7 +368,7 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
         [_session finishTasksAndInvalidate];
         _session = nil;
         [self updateProgress:1.0];
-        [self presentShareForFiles:_downloadedFiles];
+        [self finishWithFiles:_downloadedFiles];
         return;
     }
     NSURLSessionDownloadTask *task =
@@ -274,6 +421,12 @@ didCompleteWithError:(NSError *)error {
     dispatch_async(dispatch_get_main_queue(), ^{
         [self startNextDownload];
     });
+}
+
+- (void)finishWithFiles:(NSArray<NSString *> *)files {
+    [_spinner stopAnimating];
+    if (files.count > 0 && [self openNativeComposeWithFiles:files]) return;
+    [self presentShareForFiles:files];
 }
 
 - (void)presentShareForFiles:(NSArray<NSString *> *)files {
@@ -367,6 +520,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     NSMutableSet<NSString *> *seenURLs = [NSMutableSet set];
     __block NSURL *videoURL = nil;
     __block NSString *parsedText = nil;
+    __block NSString *parsedLocation = nil;
     NSMutableArray<UIImage *> *fallbackImages = [NSMutableArray array];
     NSMutableArray<NSString *> *classNames = [NSMutableArray array];
     NSMutableArray *roots = [NSMutableArray array];
@@ -393,6 +547,22 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                     NSMakeRange(NSMaxRange(descRange), mediaRange.location - NSMaxRange(descRange))]
                     stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
                 if (desc.length > 0 && ![desc isEqualToString:@"Sight"]) parsedText = desc;
+            }
+            if (!parsedLocation) {
+                NSRegularExpression *locRegex = [NSRegularExpression
+                    regularExpressionWithPattern:@"(?:poiName|locationName|poi|location)[:=]([^,}]+)"
+                                         options:0 error:nil];
+                NSTextCheckingResult *locMatch = [locRegex firstMatchInString:string
+                    options:0 range:NSMakeRange(0, string.length)];
+                if (locMatch) {
+                    NSString *loc = [[string substringWithRange:[locMatch rangeAtIndex:1]]
+                        stringByTrimmingCharactersInSet:
+                            [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                    if (loc.length >= 2 && loc.length <= 60 &&
+                        ![loc hasPrefix:@"{"] && ![loc containsString:@"http"]) {
+                        parsedLocation = loc;
+                    }
+                }
             }
             NSRegularExpression *urlRegex = [NSRegularExpression
                 regularExpressionWithPattern:@"url\\[(https?://[^\\]]+)\\]" options:0 error:nil];
@@ -529,6 +699,16 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                 if (!attrs || attrs[1] != '@') continue; // 只跟对象型属性
                 id value = nil;
                 @try { value = [object valueForKey:propName]; } @catch (__unused NSException *e) {}
+                if (!parsedLocation && [value isKindOfClass:[NSString class]]) {
+                    NSString *lowerProp = propName.lowercaseString;
+                    NSString *strValue = (NSString *)value;
+                    if (([lowerProp containsString:@"poiname"] ||
+                         [lowerProp containsString:@"locationname"] ||
+                         [lowerProp isEqualToString:@"poi"]) &&
+                        strValue.length >= 2 && strValue.length <= 60) {
+                        parsedLocation = strValue;
+                    }
+                }
                 if (value) { [queue addObject:value]; [depths addObject:@(depth + 1)]; }
             }
             free(props);
@@ -568,6 +748,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     moment.imageURLs = images;
     moment.videoURL = videoURL;
     moment.fallbackImages = fallbackImages;
+    moment.locationName = parsedLocation;
     return moment;
 }
 

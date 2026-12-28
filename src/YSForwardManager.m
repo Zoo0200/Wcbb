@@ -349,15 +349,8 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
           locationName ?: @"(none)");
     for (Class cls in YSComposeCandidateClasses()) {
         UIViewController *compose = nil;
-        SEL initImagesSel = NSSelectorFromString(@"initWithImages:contacts:");
-        if (images.count > 0 && [cls instancesRespondToSelector:initImagesSel]) {
-            @try {
-                compose = ((id (*)(id, SEL, id, id))objc_msgSend)(
-                    [cls alloc], initImagesSel, images, nil);
-                YSLog(@"compose initWithImages count=%lu",
-                      (unsigned long)images.count);
-            } @catch (__unused NSException *e) { compose = nil; }
-        }
+        // 注意：initWithImages:contacts: 期望的是微信图片模型而非 UIImage，
+        // 传 UIImage 会崩 m_processState，改走本地路径方法
         if (!compose) {
             @try { compose = [[cls alloc] init]; } @catch (__unused NSException *e) {}
         }
@@ -387,9 +380,7 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             [lower containsString:@"photo"] ||
                             [lower containsString:@"media"] ||
                             [lower containsString:@"asset"])) {
-                    if (images.count > 0) {
-                        [compose setValue:images forKey:prop];
-                    } else if (videoPath) {
+                    if (videoPath) {
                         [compose setValue:@[videoPath] forKey:prop];
                     }
                 } else if (locationName &&
@@ -441,11 +432,7 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                              [lower containsString:@"image"] ||
                              [lower containsString:@"photo"] ||
                              [lower containsString:@"asset"])) {
-                            if (images.count > 0) {
-                                [dataItem setValue:images forKey:prop];
-                                YSLog(@"dataItem set %@ images=%lu", prop,
-                                      (unsigned long)images.count);
-                            } else if (videoPath) {
+                            if (videoPath) {
                                 [dataItem setValue:@[videoPath] forKey:prop];
                                 YSLog(@"dataItem set %@ video", prop);
                             }
@@ -502,6 +489,29 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                                              (int64_t)(0.4 * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
                     YSFillComposeView(compose.view, text, locationName, 0);
+                    NSMutableArray<NSString *> *imagePaths = [NSMutableArray array];
+                    for (NSString *path in files) {
+                        NSString *ext = path.pathExtension.lowercaseString;
+                        if (![@[@"mp4", @"mov", @"m4v"] containsObject:ext]) {
+                            [imagePaths addObject:path];
+                        }
+                    }
+                    for (NSString *selName in @[@"overwriteImagesWithLocalPaths:",
+                                                @"fillImagesInNonPhotoPageWithLocalPaths:"]) {
+                        SEL sel = NSSelectorFromString(selName);
+                        if (imagePaths.count > 0 &&
+                            [compose respondsToSelector:sel]) {
+                            @try {
+                                ((void (*)(id, SEL, id))objc_msgSend)(
+                                    compose, sel, imagePaths);
+                                YSLog(@"compose %@ count=%lu", selName,
+                                      (unsigned long)imagePaths.count);
+                                break;
+                            } @catch (NSException *e) {
+                                YSLog(@"compose %@ exception %@", selName, e.reason);
+                            }
+                        }
+                    }
                 });
             }];
         };
@@ -607,8 +617,11 @@ totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
 didFinishDownloadingToURL:(NSURL *)location {
     NSURL *sourceURL = _downloadIndex < _downloadURLs.count
         ? _downloadURLs[_downloadIndex] : nil;
-    NSString *ext = sourceURL.pathExtension.length > 0
-        ? sourceURL.pathExtension : (_isVideoDownload ? @"mp4" : @"jpg");
+    NSString *ext = sourceURL.pathExtension.lowercaseString;
+    if (![@[@"jpg", @"jpeg", @"png", @"gif", @"webp", @"mp4", @"mov", @"m4v"]
+            containsObject:ext]) {
+        ext = _isVideoDownload ? @"mp4" : @"jpg";
+    }
     NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
                       [NSString stringWithFormat:@"%@.%@", NSUUID.UUID.UUIDString, ext]];
     NSError *error = nil;
@@ -616,6 +629,9 @@ didFinishDownloadingToURL:(NSURL *)location {
                                                 toURL:[NSURL fileURLWithPath:path]
                                                 error:&error]) {
         [_downloadedFiles addObject:path];
+        NSNumber *size = [[NSFileManager defaultManager]
+            attributesOfItemAtPath:path error:nil][NSFileSize];
+        YSLog(@"downloaded %@ bytes=%@", sourceURL.absoluteString, size);
     }
     _downloadIndex++;
     [self updateProgress:_downloadURLs.count > 0

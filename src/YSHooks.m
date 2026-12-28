@@ -125,7 +125,7 @@ static UITableView *YSFindTableView(UIView *view) {
     UIView *menu = objc_getAssociatedObject(sender, kYSMenuViewKey);
     if (!cell && menu && YSLastTimelineTableView) {
         CGPoint point = [menu convertPoint:CGPointMake(CGRectGetMidX(menu.bounds),
-                                                        CGRectGetMaxY(menu.bounds) + 12)
+                                                        CGRectGetMidY(menu.bounds))
                                     toView:YSLastTimelineTableView];
         NSIndexPath *indexPath = [YSLastTimelineTableView indexPathForRowAtPoint:point];
         if (!indexPath) {
@@ -273,7 +273,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.3.6", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.3.7", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -472,6 +472,10 @@ static void YSAddSubview(id self, SEL _cmd, UIView *subview) {
         for (int i = 0; i < 6 && candidate; i++) {
             YSTryInjectOperateMenu(candidate);
             candidate = candidate.superview;
+        }
+        // 菜单复用重开时加的是父视图，内层候选在子视图里
+        for (UIView *child in subview.subviews) {
+            YSTryInjectOperateMenu(child);
         }
     });
 }

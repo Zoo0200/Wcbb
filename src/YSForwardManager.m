@@ -829,6 +829,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                    ![string containsString:@"type["] &&
                    ![string containsString:@"://"] &&
                    ![string containsString:@"ViewController"] &&
+                   [[string componentsSeparatedByString:@"|"] count] <= 2 &&
                    !YSIsIdentifierLike(string)) {
             [textCandidates addObject:string];
         }
@@ -948,6 +949,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         [bestText containsString:@"sessionid"] || [bestText containsString:@"url["] ||
         [bestText containsString:@"://"] ||
         [bestText containsString:@"ViewController"] ||
+        [[bestText componentsSeparatedByString:@"|"] count] > 2 ||
         YSIsIdentifierLike(bestText)) {
         bestText = @"";
     }
@@ -998,7 +1000,10 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     moment.text = bestText;
     NSMutableArray *deduped = [NSMutableArray array];
     NSMutableDictionary *byKey = [NSMutableDictionary dictionary];
-    for (NSString *url in images) {
+    for (id rawURL in images) {
+        NSString *url = [rawURL isKindOfClass:[NSURL class]]
+            ? ((NSURL *)rawURL).absoluteString : rawURL;
+        if (![url isKindOfClass:[NSString class]]) continue;
         NSString *key = [url stringByDeletingLastPathComponent];
         NSString *existing = byKey[key];
         if (!existing) {
@@ -1052,7 +1057,10 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     }
     NSMutableArray *deduped = [NSMutableArray array];
     NSMutableDictionary *byKey = [NSMutableDictionary dictionary];
-    for (NSString *url in images) {
+    for (id rawURL in images) {
+        NSString *url = [rawURL isKindOfClass:[NSURL class]]
+            ? ((NSURL *)rawURL).absoluteString : rawURL;
+        if (![url isKindOfClass:[NSString class]]) continue;
         NSString *key = [url stringByDeletingLastPathComponent];
         NSString *existing = byKey[key];
         if (!existing) {

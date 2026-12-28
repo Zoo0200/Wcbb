@@ -930,6 +930,8 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                    ![string hasPrefix:@"/var/"] &&
                    ![string hasPrefix:@"gh_"] &&
                    ![string hasPrefix:@"v2_"] &&
+                   ![string containsString:@"[ftyp:"] &&
+                   ![string containsString:@"[moov:"] &&
                    !(string.length >= 20 &&
                      [string rangeOfString:@" "].location == NSNotFound &&
                      [string rangeOfCharacterFromSet:

@@ -1297,10 +1297,19 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         SEL imageSel = NSSelectorFromString(@"presentImageCommitViewController:wcDataItem:");
         SEL videoSel = NSSelectorFromString(
             @"presentVideoCommitViewController:backgroundView:wcDataItem:");
-        YSLog(@"native present check image=%d video=%d hasVideo=%d",
+        id facade = nil;
+        @try { facade = [presenter valueForKey:@"facade"]; }
+        @catch (__unused NSException *e) {}
+        YSLog(@"native present check image=%d video=%d facade=%@ fImage=%d fVideo=%d",
               [presenter respondsToSelector:imageSel],
               [presenter respondsToSelector:videoSel],
-              moment.videoURL != nil);
+              facade ? NSStringFromClass([facade class]) : @"(nil)",
+              [facade respondsToSelector:imageSel],
+              [facade respondsToSelector:videoSel]);
+        if (facade && ([facade respondsToSelector:imageSel] ||
+                       [facade respondsToSelector:videoSel])) {
+            presenter = facade;
+        }
         @try {
             if (moment.videoURL && [presenter respondsToSelector:videoSel]) {
                 ((void (*)(id, SEL, id, id, id))objc_msgSend)(

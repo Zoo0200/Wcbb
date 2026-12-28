@@ -3,6 +3,7 @@
 #import <objc/message.h>
 #import "YSAdapter.h"
 #import "YSPreferences.h"
+#import "YSLog.h"
 #import "YSForwardManager.h"
 #import "YSSettingsViewController.h"
 
@@ -261,9 +262,9 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.2.8", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.2.9", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
-    NSLog(@"[YSForward] registered to WCPluginsMgr");
+    YSLog(@"registered to WCPluginsMgr");
 }
 
 #pragma mark - 「··」菜单注入转发
@@ -292,6 +293,8 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
         YSViewContainsText(candidate, @"转发", 0)) return;
     objc_setAssociatedObject(candidate, kYSMenuInjectedKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    YSLog(@"menu inject class=%@ frame=%@", NSStringFromClass([candidate class]),
+          NSStringFromCGRect(candidate.frame));
 
     UITableViewCell *cell = nil;
     for (UIView *view = candidate; view; view = view.superview) {
@@ -412,7 +415,7 @@ static void YSForwardInit(void) {
     BOOL looksLikeWeChat = [bundleID containsString:@"tencent"] ||
                            [bundleID containsString:@"xin"] ||
                            [bundleID containsString:@"wechat"];
-    NSLog(@"[YSForward] init bundleID=%@ looksLikeWeChat=%d", bundleID, looksLikeWeChat);
+    YSLog(@"init bundleID=%@ looksLikeWeChat=%d", bundleID, looksLikeWeChat);
 
     dispatch_async(dispatch_get_main_queue(), ^{
         Class cls = [UIViewController class];
@@ -426,7 +429,7 @@ static void YSForwardInit(void) {
             YSOriginalAddSubview = (void *)method_getImplementation(addSubviewMethod);
             method_setImplementation(addSubviewMethod, (IMP)YSAddSubview);
         }
-        NSLog(@"[YSForward] 朋友圈转发插件已加载，总开关=%d 带定位=%d",
+        YSLog(@"朋友圈转发插件已加载，总开关=%d 带定位=%d",
               YSPreferences.enabled, YSPreferences.includeLocation);
     });
 }

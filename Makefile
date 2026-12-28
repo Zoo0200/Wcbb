@@ -12,7 +12,7 @@ LDFLAGS := -dynamiclib -target arm64-apple-ios$(MIN_IOS) -isysroot $(SDK) \
            -framework UIKit -framework Foundation -framework Photos -framework CoreGraphics \
            -install_name @executable_path/Frameworks/libYSForward.dylib
 
-SOURCES := src/YSPreferences.m src/YSSettingsViewController.m \
+SOURCES := src/YSLog.m src/YSPreferences.m src/YSSettingsViewController.m \
            src/YSForwardManager.m src/YSHooks.m
 OBJECTS := $(SOURCES:src/%.m=build/%.o)
 

@@ -1,5 +1,6 @@
 #import "YSSettingsViewController.h"
 #import "YSPreferences.h"
+#import "YSLog.h"
 
 @implementation YSSettingsViewController
 
@@ -51,15 +52,15 @@
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 2;
+    return 3;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 2 : 1;
+    return section == 0 ? 2 : (section == 1 ? 1 : 2);
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"开关" : @"说明";
+    return section == 0 ? @"开关" : (section == 1 ? @"说明" : @"运行日志");
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
@@ -73,6 +74,18 @@
                                                    reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
 
+    if (indexPath.section == 2) {
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (indexPath.row == 0) {
+            cell.textLabel.text = @"导出运行日志";
+            cell.detailTextLabel.text = @"出问题时导出发给作者定位";
+        } else {
+            cell.textLabel.text = @"清空运行日志";
+            cell.detailTextLabel.text = @"复现问题前先清空，日志更干净";
+        }
+        return cell;
+    }
     if (indexPath.section == 1) {
         cell.textLabel.text = @"使用方法";
         cell.detailTextLabel.text = @"点朋友圈动态右下角「··」，在「赞 / 评论」旁边点「转发」";
@@ -94,6 +107,29 @@
     }
     cell.accessoryView = toggle;
     return cell;
+}
+
+- (void)tableView:(UITableView *)tableView
+    didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (indexPath.section != 2) return;
+    if (indexPath.row == 1) {
+        YSClearLog();
+        YSLog(@"log cleared by user");
+        return;
+    }
+    NSString *path = YSLogFilePath();
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        YSLog(@"log export requested, no log yet");
+    }
+    UIActivityViewController *share = [[UIActivityViewController alloc]
+        initWithActivityItems:@[[NSURL fileURLWithPath:path]]
+        applicationActivities:nil];
+    share.popoverPresentationController.sourceView = self.view;
+    share.popoverPresentationController.sourceRect =
+        CGRectMake(CGRectGetMidX(self.view.bounds),
+                   CGRectGetMidY(self.view.bounds), 1, 1);
+    [self presentViewController:share animated:YES completion:nil];
 }
 
 - (void)enabledChanged:(UISwitch *)sender {

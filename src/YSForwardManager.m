@@ -1,6 +1,7 @@
 #import "YSForwardManager.h"
 #import "YSAdapter.h"
 #import "YSPreferences.h"
+#import "YSLog.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -313,6 +314,10 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
             if (image) [images addObject:image];
         }
     }
+    YSLog(@"openCompose files=%lu images=%lu video=%@ textLen=%lu location=%@",
+          (unsigned long)files.count, (unsigned long)images.count,
+          videoPath ? @"yes" : @"no", (unsigned long)text.length,
+          locationName ?: @"(none)");
     for (Class cls in YSComposeCandidateClasses()) {
         UIViewController *compose = nil;
         @try { compose = [[cls alloc] init]; } @catch (__unused NSException *e) {}
@@ -389,7 +394,7 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
             [diag appendFormat:@" %@:%@", prop, types[prop]];
         }
         [UIPasteboard generalPasteboard].string = diag;
-        NSLog(@"[YSForward] %@", diag);
+        YSLog(@"%@", diag);
         UINavigationController *nav =
             [[UINavigationController alloc] initWithRootViewController:compose];
         nav.modalPresentationStyle = UIModalPresentationFullScreen;
@@ -408,7 +413,7 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
         } else {
             presentBlock();
         }
-        NSLog(@"[YSForward] opened native compose %@", NSStringFromClass(cls));
+        YSLog(@"opened native compose %@", NSStringFromClass(cls));
         return YES;
     }
     return NO;
@@ -840,7 +845,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                         (unsigned long)bestText.length, (unsigned long)images.count,
                         videoURL ? @"有" : @"无", (unsigned long)fallbackImages.count,
                         [classNames componentsJoinedByString:@","]];
-    NSLog(@"[YSForward] %@", YSLastDiagnostic);
+    YSLog(@"%@", YSLastDiagnostic);
 
     if (bestText.length == 0 && images.count == 0 && !videoURL && fallbackImages.count == 0) {
         return nil;

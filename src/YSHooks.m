@@ -154,11 +154,8 @@ static UITableView *YSFindTableView(UIView *view) {
             [stack addObjectsFromArray:view.subviews];
         }
     }
-    if (menu) {
-        objc_setAssociatedObject(menu, kYSMenuInjectedKey, nil,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (menu.superview) [menu removeFromSuperview];
-    }
+    // 不要移除菜单内层视图：微信复用它，移除了下次点「··」就没反应。
+    // 尺寸恢复交给布局钩子在菜单隐藏时处理。
     UIViewController *presenter = YSLastTimelineVC;
     YSLogSync(@"forward cell=%@ presenter=%@",
               cell ? NSStringFromClass([cell class]) : @"(nil)",
@@ -273,7 +270,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.3.9", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.4.0", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -347,6 +344,26 @@ static void YSFixMenuLayoutNow(UIView *candidate) {
     CGFloat addWidth = 58;
     CGFloat orig = [objc_getAssociatedObject(candidate, kYSMenuOrigWidthKey) doubleValue];
     if (orig <= 0) return;
+    UIView *parent0 = candidate.superview;
+    if (candidate.hidden || candidate.alpha < 0.1 ||
+        (parent0 && (parent0.hidden || parent0.alpha < 0.1))) {
+        // 菜单隐藏/关闭动画中：恢复原始尺寸，别干扰微信的状态机
+        YSMenuFixing = YES;
+        if (candidate.bounds.size.width > orig + 1) {
+            CGRect f = candidate.frame; f.size.width = orig; candidate.frame = f;
+        }
+        CGFloat parentOrig0 = parent0
+            ? [objc_getAssociatedObject(parent0, kYSMenuOrigWidthKey) doubleValue] : 0;
+        if (parent0 && parentOrig0 > 0 &&
+            parent0.bounds.size.width > parentOrig0 + 1) {
+            CGRect pf = parent0.frame;
+            pf.origin.x += (parent0.bounds.size.width - parentOrig0);
+            pf.size.width = parentOrig0;
+            parent0.frame = pf;
+        }
+        YSMenuFixing = NO;
+        return;
+    }
     YSMenuFixing = YES;
     UIView *parent = candidate.superview;
     CGFloat parentOrig = parent

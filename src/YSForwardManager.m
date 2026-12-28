@@ -168,6 +168,7 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
     NSArray<NSURL *> *_downloadURLs;
     NSMutableArray<NSString *> *_downloadedFiles;
     NSUInteger _downloadIndex;
+    NSUInteger _variantIndex;
     BOOL _isVideoDownload;
     BOOL _didAutoPublish;
 }
@@ -565,6 +566,7 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
     _downloadURLs = urls;
     _downloadedFiles = [NSMutableArray array];
     _downloadIndex = 0;
+    _variantIndex = 0;
     _isVideoDownload = isVideo;
     _session = [NSURLSession sessionWithConfiguration:
                     [NSURLSessionConfiguration defaultSessionConfiguration]
@@ -593,8 +595,21 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
         [self finishWithFiles:_downloadedFiles];
         return;
     }
+    NSURL *base = _downloadURLs[_downloadIndex];
+    NSString *str = base.absoluteString;
+    NSArray<NSString *> *suffixes = @[@"/0", @"/2000", @"/132"];
+    if (_variantIndex > 0 && !_isVideoDownload) {
+        NSString *trimmed = [str stringByDeletingLastPathComponent];
+        if (_variantIndex - 1 < suffixes.count) {
+            str = [trimmed stringByAppendingString:suffixes[_variantIndex - 1]];
+        }
+    }
+    NSURL *url = [NSURL URLWithString:str] ?: base;
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
+    [request setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 MicroMessenger/8.0.81"
+        forHTTPHeaderField:@"User-Agent"];
     NSURLSessionDownloadTask *task =
-        [_session downloadTaskWithURL:_downloadURLs[_downloadIndex]];
+        [_session downloadTaskWithRequest:request];
     [task resume];
 }
 
@@ -628,11 +643,19 @@ didFinishDownloadingToURL:(NSURL *)location {
     if ([[NSFileManager defaultManager] moveItemAtURL:location
                                                 toURL:[NSURL fileURLWithPath:path]
                                                 error:&error]) {
-        [_downloadedFiles addObject:path];
         NSNumber *size = [[NSFileManager defaultManager]
             attributesOfItemAtPath:path error:nil][NSFileSize];
-        YSLog(@"downloaded %@ bytes=%@", sourceURL.absoluteString, size);
+        YSLog(@"downloaded %@ bytes=%@", downloadTask.originalRequest.URL.absoluteString, size);
+        if (size.unsignedLongLongValue == 0 && _variantIndex < 3 && !_isVideoDownload) {
+            _variantIndex++;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self startNextDownload];
+            });
+            return;
+        }
+        if (size.unsignedLongLongValue > 0) [_downloadedFiles addObject:path];
     }
+    _variantIndex = 0;
     _downloadIndex++;
     [self updateProgress:_downloadURLs.count > 0
         ? (double)_downloadIndex / (double)_downloadURLs.count : 1.0];
@@ -645,6 +668,15 @@ didFinishDownloadingToURL:(NSURL *)location {
               task:(NSURLSessionTask *)task
 didCompleteWithError:(NSError *)error {
     if (!error) return; // 成功已在 didFinishDownloadingToURL 里推进
+    YSLog(@"download error %@", error.localizedDescription);
+    if (_variantIndex < 3 && !_isVideoDownload) {
+        _variantIndex++;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self startNextDownload];
+        });
+        return;
+    }
+    _variantIndex = 0;
     _downloadIndex++;
     dispatch_async(dispatch_get_main_queue(), ^{
         [self startNextDownload];
@@ -922,6 +954,8 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
             [object isKindOfClass:[NSValue class]]) {
             continue;
         }
+        if ([object isKindOfClass:[UIViewController class]]) continue;
+        if ([object isKindOfClass:[UITableViewCell class]] && object != cell) continue;
         Class cls = [object class];
         if (YSIsSystemClass(cls)) continue;
         NSString *className = NSStringFromClass(cls);
@@ -939,7 +973,10 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                 NSString *propName = [NSString stringWithUTF8String:name];
                 if ([propName isEqualToString:@"superview"] || [propName isEqualToString:@"subviews"] ||
                     [propName isEqualToString:@"window"] || [propName isEqualToString:@"nextResponder"] ||
-                    [propName isEqualToString:@"delegate"] || [propName isEqualToString:@"dataSource"]) {
+                    [propName isEqualToString:@"delegate"] || [propName isEqualToString:@"dataSource"] ||
+                    [propName isEqualToString:@"tableView"] || [propName isEqualToString:@"collectionView"] ||
+                    [propName isEqualToString:@"viewController"] || [propName isEqualToString:@"controller"] ||
+                    [propName isEqualToString:@"parentViewController"] || [propName isEqualToString:@"owner"]) {
                     continue;
                 }
                 const char *attrs = property_getAttributes(props[i]);

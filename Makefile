@@ -1,0 +1,30 @@
+# 在 Mac 上编译 arm64 dylib（免越狱注入重签版微信用）
+# 用法：make            -> build/libYSForward.dylib
+#       make clean
+
+SDK := $(shell xcrun --sdk iphoneos --show-sdk-path)
+CC := $(shell xcrun --sdk iphoneos --find clang)
+MIN_IOS := 14.0
+
+CFLAGS := -target arm64-apple-ios$(MIN_IOS) -isysroot $(SDK) \
+          -fobjc-arc -O2 -Wall -Wno-unused-function
+LDFLAGS := -dynamiclib -target arm64-apple-ios$(MIN_IOS) -isysroot $(SDK) \
+           -framework UIKit -framework Foundation -framework Photos \
+           -install_name @executable_path/Frameworks/libYSForward.dylib
+
+SOURCES := src/YSPreferences.m src/YSSettingsViewController.m \
+           src/YSForwardManager.m src/YSHooks.m
+OBJECTS := $(SOURCES:src/%.m=build/%.o)
+
+all: build/libYSForward.dylib
+
+build/%.o: src/%.m
+	@mkdir -p build
+	$(CC) $(CFLAGS) -c $< -o $@
+
+build/libYSForward.dylib: $(OBJECTS)
+	$(CC) $(LDFLAGS) $(OBJECTS) -o $@
+	@echo "已生成 $@"
+
+clean:
+	rm -rf build

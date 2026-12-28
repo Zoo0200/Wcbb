@@ -273,7 +273,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.3.7", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.3.8", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -337,6 +337,73 @@ static void YSReapplyMenuLayout(UIView *candidate) {
     }
 }
 
+/// 同步修正菜单尺寸（微信重开菜单会把 frame 改回去且不走 addSubview，
+/// 靠 layoutSubviews 每次布局时纠正）
+static BOOL YSMenuFixing = NO;
+static void YSFixMenuLayoutNow(UIView *candidate) {
+    if (!candidate || YSMenuFixing) return;
+    UIButton *button = [candidate viewWithTag:9912];
+    if (!button || button.superview != candidate) return;
+    CGFloat addWidth = 58;
+    CGFloat orig = [objc_getAssociatedObject(candidate, kYSMenuOrigWidthKey) doubleValue];
+    if (orig <= 0) return;
+    YSMenuFixing = YES;
+    UIView *parent = candidate.superview;
+    CGFloat parentOrig = parent
+        ? [objc_getAssociatedObject(parent, kYSMenuOrigWidthKey) doubleValue] : 0;
+    if (parent && parentOrig > 0 &&
+        parent.bounds.size.width < parentOrig + addWidth - 1) {
+        CGRect pf = parent.frame;
+        pf.origin.x -= (parentOrig + addWidth - parent.bounds.size.width);
+        pf.size.width = parentOrig + addWidth;
+        parent.frame = pf;
+    }
+    if (candidate.bounds.size.width < orig + addWidth - 1) {
+        CGRect f = candidate.frame;
+        f.size.width = orig + addWidth;
+        candidate.frame = f;
+    }
+    if (candidate.bounds.size.width >= addWidth + 80) {
+        button.frame = CGRectMake(candidate.bounds.size.width - addWidth, 0,
+                                  addWidth, candidate.bounds.size.height);
+        UIView *line = [candidate viewWithTag:9911];
+        if (line && line.superview == candidate) {
+            line.frame = CGRectMake(candidate.bounds.size.width - addWidth, 8, 0.5,
+                                    candidate.bounds.size.height - 16);
+        }
+    }
+    YSMenuFixing = NO;
+}
+
+static void (*YSOriginalOperateLayout)(id, SEL);
+static void YSOperateLayout(id self, SEL _cmd) {
+    if (YSOriginalOperateLayout) YSOriginalOperateLayout(self, _cmd);
+    for (UIView *sub in [(UIView *)self subviews]) {
+        if ([sub viewWithTag:9912]) YSFixMenuLayoutNow(sub);
+    }
+    if ([(UIView *)self viewWithTag:9912] &&
+        [(UIView *)self viewWithTag:9912].superview == self) {
+        YSFixMenuLayoutNow((UIView *)self);
+    }
+}
+
+static void YSInstallOperateLayoutHook(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    Class cls = NSClassFromString(@"WCOperateFloatView");
+    if (!cls) return;
+    Method m = class_getInstanceMethod(cls, @selector(layoutSubviews));
+    if (!m) return;
+    YSOriginalOperateLayout = (void *)method_getImplementation(m);
+    // 若该类没重写 layoutSubviews，直接改 method 会污染 UIView 全局，先尝试给子类加方法
+    BOOL added = class_addMethod(cls, @selector(layoutSubviews),
+                                 (IMP)YSOperateLayout,
+                                 method_getTypeEncoding(m));
+    if (!added) method_setImplementation(m, (IMP)YSOperateLayout);
+    installed = YES;
+    YSLog(@"operate layout hook installed");
+}
+
 static void YSTryInjectOperateMenu(UIView *candidate) {
     if (!candidate || !YSPreferences.enabled) return;
     if (objc_getAssociatedObject(candidate, kYSMenuInjectedKey)) {
@@ -350,6 +417,7 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
     if (!YSViewContainsText(candidate, @"赞", 0) ||
         !YSViewContainsText(candidate, @"评论", 0) ||
         YSViewContainsText(candidate, @"转发", 0)) return;
+    YSInstallOperateLayoutHook();
     objc_setAssociatedObject(candidate, kYSMenuInjectedKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSMutableString *chain = [NSMutableString string];

@@ -522,18 +522,19 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
     self.navigationItem.rightBarButtonItem.enabled = NO;
     [UIPasteboard generalPasteboard].string = [self finalText];
 
-    NSMutableArray *urls = [NSMutableArray array];
-    for (NSString *url in self.moment.imageURLs ?: @[]) {
-        [urls addObject:[url hasPrefix:@"http://"]
-            ? [@"https://" stringByAppendingString:[url substringFromIndex:7]]
-            : url];
-    }
+    NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+    NSMutableArray *rawURLs = [NSMutableArray arrayWithArray:self.moment.imageURLs ?: @[]];
     BOOL isVideo = self.moment.videoURL != nil;
-    if (isVideo) {
-        NSString *video = self.moment.videoURL;
-        [urls addObject:[video hasPrefix:@"http://"]
-            ? [@"https://" stringByAppendingString:[video substringFromIndex:7]]
-            : video];
+    if (isVideo) [rawURLs addObject:self.moment.videoURL];
+    for (id raw in rawURLs) {
+        NSString *str = [raw isKindOfClass:[NSURL class]] ? [raw absoluteString]
+                      : [raw isKindOfClass:[NSString class]] ? raw : nil;
+        if (!str.length) continue;
+        if ([str hasPrefix:@"http://"]) {
+            str = [@"https://" stringByAppendingString:[str substringFromIndex:7]];
+        }
+        NSURL *url = [NSURL URLWithString:str];
+        if (url) [urls addObject:url];
     }
 
     NSArray<UIImage *> *fallbackImages = self.moment.fallbackImages ?: @[];
@@ -826,6 +827,9 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                    ![string containsString:@"sessionid"] &&
                    ![string containsString:@"emoticon_"] &&
                    ![string containsString:@"url["] &&
+                   ![string containsString:@"media:("] &&
+                   ![string containsString:@"desc:,"] &&
+                   ![string containsString:@"title:,"] &&
                    ![string containsString:@"type["] &&
                    ![string containsString:@"://"] &&
                    ![string containsString:@"ViewController"] &&

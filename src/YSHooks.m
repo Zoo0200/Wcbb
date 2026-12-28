@@ -127,10 +127,11 @@ static UITableView *YSFindTableView(UIView *view) {
         CGPoint point = [menu convertPoint:CGPointMake(CGRectGetMidX(menu.bounds),
                                                         CGRectGetMidY(menu.bounds))
                                     toView:YSLastTimelineTableView];
-        NSIndexPath *indexPath = [YSLastTimelineTableView indexPathForRowAtPoint:point];
+        // 菜单贴在动态底部，中心点容易落到下一条（广告），先取菜单上方一点
+        NSIndexPath *indexPath = [YSLastTimelineTableView
+            indexPathForRowAtPoint:CGPointMake(point.x, point.y - 30)];
         if (!indexPath) {
-            indexPath = [YSLastTimelineTableView
-                indexPathForRowAtPoint:CGPointMake(point.x, point.y - 72)];
+            indexPath = [YSLastTimelineTableView indexPathForRowAtPoint:point];
         }
         if (indexPath) cell = [YSLastTimelineTableView cellForRowAtIndexPath:indexPath];
     }
@@ -270,7 +271,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.4.3", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.4.4", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }

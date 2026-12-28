@@ -905,6 +905,8 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                    ![string containsString:@"://"] &&
                    ![string containsString:@"ViewController"] &&
                    ![string hasPrefix:@"/var/"] &&
+                   ![string hasPrefix:@"gh_"] &&
+                   ![string isEqualToString:@"(null)"] &&
                    !([string hasPrefix:@"20"] && [string containsString:@"-"] &&
                      [string containsString:@":"]) &&
                    !([string hasPrefix:@"wx"] && string.length >= 16 &&
@@ -959,6 +961,16 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
             view.bounds.size.width >= 60 && fallbackImages.count < 9 &&
             ![fallbackImages containsObject:viewImage]) {
             [fallbackImages addObject:viewImage];
+        }
+        if ([viewClassName containsString:@"ImageGrid"]) {
+            for (UIView *sub in view.subviews) {
+                if (sub.bounds.size.width < 60 || fallbackImages.count >= 9) continue;
+                UIGraphicsBeginImageContextWithOptions(sub.bounds.size, NO, 2.0);
+                [sub drawViewHierarchyInRect:sub.bounds afterScreenUpdates:NO];
+                UIImage *snap = UIGraphicsGetImageFromCurrentImageContext();
+                UIGraphicsEndImageContext();
+                if (snap) [fallbackImages addObject:snap];
+            }
         }
         [viewQueue addObjectsFromArray:view.subviews];
     }

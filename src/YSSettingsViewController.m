@@ -56,7 +56,7 @@
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 0 ? 2 : (section == 1 ? 1 : 2);
+    return section == 0 ? 2 : (section == 1 ? 1 : 3);
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -80,6 +80,9 @@
         if (indexPath.row == 0) {
             cell.textLabel.text = @"导出运行日志";
             cell.detailTextLabel.text = @"出问题时导出发给作者定位";
+        } else if (indexPath.row == 1) {
+            cell.textLabel.text = @"导出崩溃日志";
+            cell.detailTextLabel.text = @"闪退后导出发给作者定位";
         } else {
             cell.textLabel.text = @"清空运行日志";
             cell.detailTextLabel.text = @"复现问题前先清空，日志更干净";
@@ -113,14 +116,15 @@
     didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section != 2) return;
-    if (indexPath.row == 1) {
+    if (indexPath.row == 2) {
         YSClearLog();
         YSLog(@"log cleared by user");
         return;
     }
-    NSString *path = YSLogFilePath();
+    NSString *path = indexPath.row == 1 ? YSCrashLogFilePath() : YSLogFilePath();
     if (![[NSFileManager defaultManager] fileExistsAtPath:path]) {
-        YSLog(@"log export requested, no log yet");
+        [@"(暂无日志)" writeToFile:path atomically:YES
+                           encoding:NSUTF8StringEncoding error:nil];
     }
     UIActivityViewController *share = [[UIActivityViewController alloc]
         initWithActivityItems:@[[NSURL fileURLWithPath:path]]

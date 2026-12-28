@@ -4,3 +4,5 @@
 void YSLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 NSString *YSLogFilePath(void);
 void YSClearLog(void);
+NSString *YSCrashLogFilePath(void);
+void YSInstallCrashLogger(void);

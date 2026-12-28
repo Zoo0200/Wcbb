@@ -263,7 +263,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.3.0", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.3.1", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -428,6 +428,7 @@ static void YSForwardInit(void) {
     BOOL looksLikeWeChat = [bundleID containsString:@"tencent"] ||
                            [bundleID containsString:@"xin"] ||
                            [bundleID containsString:@"wechat"];
+    YSInstallCrashLogger();
     YSLog(@"init bundleID=%@ looksLikeWeChat=%d", bundleID, looksLikeWeChat);
 
     dispatch_async(dispatch_get_main_queue(), ^{

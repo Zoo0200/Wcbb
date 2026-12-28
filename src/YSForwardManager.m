@@ -723,7 +723,7 @@ didCompleteWithError:(NSError *)error {
               (unsigned long)fallbackFiles.count);
         files = fallbackFiles;
     }
-    if (files.count > 0 && [self openNativeComposeWithFiles:files]) return;
+    if ([self openNativeComposeWithFiles:files]) return;
     [self presentShareForFiles:files];
 }
 
@@ -995,12 +995,21 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
             view.bounds.size.width >= 60 && fallbackImages.count < 9 &&
             ![fallbackImages containsObject:viewImage]) {
             BOOL duplicate = NO;
+            NSData *thumbA = nil;
             for (UIImage *existing in fallbackImages) {
-                if (CGSizeEqualToSize(existing.size, viewImage.size) &&
-                    UIImageJPEGRepresentation(existing, 0.5).length ==
-                    UIImageJPEGRepresentation(viewImage, 0.5).length) {
-                    duplicate = YES; break;
+                if (!thumbA) {
+                    UIGraphicsBeginImageContext(CGSizeMake(16, 16));
+                    [viewImage drawInRect:CGRectMake(0, 0, 16, 16)];
+                    thumbA = UIImagePNGRepresentation(
+                        UIGraphicsGetImageFromCurrentImageContext());
+                    UIGraphicsEndImageContext();
                 }
+                UIGraphicsBeginImageContext(CGSizeMake(16, 16));
+                [existing drawInRect:CGRectMake(0, 0, 16, 16)];
+                NSData *thumbB = UIImagePNGRepresentation(
+                    UIGraphicsGetImageFromCurrentImageContext());
+                UIGraphicsEndImageContext();
+                if ([thumbA isEqualToData:thumbB]) { duplicate = YES; break; }
             }
             if (!duplicate) [fallbackImages addObject:viewImage];
         }

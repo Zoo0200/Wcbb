@@ -127,10 +127,6 @@ static void YSInstallOnViewController(UIViewController *vc) {
         if (!isSetting) isSetting = classLooksSetting && titleIsSetting;
         if (isSetting && vc.title.length > 0 && !titleIsSetting) isSetting = NO;
     }
-        if (isSetting && vc.title.length > 0 && ![vc.title isEqualToString:@"设置"]) {
-            isSetting = NO;
-        }
-    }
     if (!isTimeLine && !isSetting) return;
 
     // 设置入口：只放在「我 → 设置」页列表顶部一行「朋友圈转发」，

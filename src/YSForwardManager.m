@@ -703,6 +703,13 @@ static BOOL YSLooksLikeMediaURL(NSString *string, BOOL *isVideo) {
 }
 
 /// 安全版深扫：只钻 cell/子视图一层找模型，再扫模型属性（KVC），全程限量防闪退
+static BOOL YSIsIdentifierLike(NSString *string) {
+    if (string.length < 30) return NO;
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"];
+    return [string rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound;
+}
+
 static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     NSMutableArray<NSString *> *textCandidates = [NSMutableArray array];
     NSMutableArray<NSString *> *labelCandidates = [NSMutableArray array];
@@ -794,7 +801,10 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                    ![string hasPrefix:@"{"] && ![string containsString:@"wxid_"] &&
                    ![string containsString:@"createTime:"] && ![string containsString:@"likeCount:"] &&
                    ![string containsString:@"idx:"] && ![string hasPrefix:@"<"] &&
-                   ![string containsString:@"baseClass"] && ![string containsString:@"; frame"]) {
+                   ![string containsString:@"baseClass"] && ![string containsString:@"; frame"] &&
+                   ![string containsString:@"sessionid"] &&
+                   ![string containsString:@"emoticon_"] &&
+                   !YSIsIdentifierLike(string)) {
             [textCandidates addObject:string];
         }
     };
@@ -909,10 +919,14 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
 
     // 文案优先级：模型 desc 解析 > 界面文案标签 > 其他字符串候选
     NSString *bestText = parsedText ?: @"";
-    if ([bestText hasPrefix:@"<"] || [bestText containsString:@"baseClass"]) bestText = @"";
+    if ([bestText hasPrefix:@"<"] || [bestText containsString:@"baseClass"] ||
+        [bestText containsString:@"sessionid"] || YSIsIdentifierLike(bestText)) {
+        bestText = @"";
+    }
     if (bestText.length == 0) {
         for (NSString *candidate in labelCandidates) {
             if ([candidate hasPrefix:@"<"] || [candidate containsString:@"baseClass"] ||
+                YSIsIdentifierLike(candidate) ||
                 [candidate containsString:@"分钟前"] || [candidate containsString:@"小时前"] ||
                 [candidate containsString:@"昨天"] || [candidate isEqualToString:@"赞"] ||
                 [candidate isEqualToString:@"评论"] || [candidate containsString:@"wxid_"]) continue;

@@ -427,6 +427,10 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                 }
             } @catch (__unused NSException *e) {}
         }
+        if (files.count == 0) {
+            @try { [compose setValue:@YES forKey:@"bHideAddView"]; }
+            @catch (__unused NSException *e) {}
+        }
         // postingDataItem(WCDataItem) 多半装媒体，poiInfo(WCLocationInfo) 装定位
         YSLogClassInfo(NSClassFromString(@"WCDataItem"), @"dataItem");
         YSLogClassInfo(NSClassFromString(@"WCLocationInfo"), @"poi");
@@ -1136,7 +1140,8 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                 YSIsIdentifierLike(candidate) ||
                 [candidate containsString:@"分钟前"] || [candidate containsString:@"小时前"] ||
                 [candidate containsString:@"昨天"] || [candidate isEqualToString:@"赞"] ||
-                [candidate isEqualToString:@"评论"] || [candidate containsString:@"wxid_"]) continue;
+                [candidate isEqualToString:@"评论"] || [candidate containsString:@"wxid_"] ||
+                [candidate containsString:@" · "]) continue;
             if (candidate.length > labelBest.length) labelBest = candidate;
         }
         if (labelBest.length > 0) bestText = labelBest;

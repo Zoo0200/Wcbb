@@ -497,6 +497,10 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             [imagePaths addObject:path];
                         }
                     }
+                    if (videoPath) {
+                        YSLogClassInfo(NSClassFromString(@"SightDraft"), @"sightDraft");
+                        [imagePaths addObject:videoPath];
+                    }
                     for (NSString *selName in @[@"overwriteImagesWithLocalPaths:",
                                                 @"fillImagesInNonPhotoPageWithLocalPaths:"]) {
                         SEL sel = NSSelectorFromString(selName);
@@ -901,6 +905,12 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                    ![string containsString:@"://"] &&
                    ![string containsString:@"ViewController"] &&
                    ![string hasPrefix:@"/var/"] &&
+                   !([string hasPrefix:@"20"] && [string containsString:@"-"] &&
+                     [string containsString:@":"]) &&
+                   !([string hasPrefix:@"wx"] && string.length >= 16 &&
+                     string.length <= 22 &&
+                     [string rangeOfCharacterFromSet:
+                         [[NSCharacterSet alphanumericCharacterSet] invertedSet]].location == NSNotFound) &&
                    ![string containsString:@"Containers/Data"] &&
                    [string rangeOfCharacterFromSet:
                        [[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location != NSNotFound &&
@@ -936,7 +946,11 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                 if ([img isKindOfClass:[UIImage class]]) viewImage = img;
             } @catch (__unused NSException *e) {}
         }
+        NSString *viewClassName = NSStringFromClass([view class]);
         if (!viewImage && view.layer.contents &&
+            ([viewClassName containsString:@"Image"] ||
+             [viewClassName containsString:@"Photo"] ||
+             [viewClassName containsString:@"Media"]) &&
             CFGetTypeID((__bridge CFTypeRef)view.layer.contents) == CGImageGetTypeID()) {
             viewImage = [UIImage imageWithCGImage:
                 (__bridge CGImageRef)view.layer.contents];

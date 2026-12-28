@@ -270,7 +270,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.4.2", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.4.3", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -483,7 +483,7 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
         CGRectMake(candidate.bounds.size.width - addWidth, 8, 0.5,
                    candidate.bounds.size.height - 16)];
     line.tag = 9911;
-    line.backgroundColor = [UIColor colorWithWhite:0 alpha:0.12];
+    line.backgroundColor = [UIColor colorWithWhite:1 alpha:0.25];
     line.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
                             UIViewAutoresizingFlexibleHeight;
     [candidate addSubview:line];
@@ -495,7 +495,7 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
     button.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
                               UIViewAutoresizingFlexibleHeight;
     [button setTitle:@"转发" forState:UIControlStateNormal];
-    [button setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
+    [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     button.titleLabel.font = [UIFont systemFontOfSize:15];
     [button addTarget:button action:@selector(ys_forwardFromOperateMenu:)
      forControlEvents:UIControlEventTouchUpInside];

@@ -75,7 +75,7 @@ static UITableView *YSFindTableView(UIView *view) {
     if (!moment) {
         UIAlertController *alert =
             [UIAlertController alertControllerWithTitle:@"没提取到这条动态"
-                                                message:@"8.0.81 的内部结构可能和适配表对不上，把这条动态截图发给插件作者调适配即可。"
+                                                message:[NSString stringWithFormat:@"把下面这行截图发给插件作者调适配：\n%@", [YSForwardManager lastDiagnostic]]
                                          preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
         [presenter presentViewController:alert animated:YES completion:nil];
@@ -194,23 +194,6 @@ static void YSViewDidAppear(id self, SEL _cmd, BOOL animated) {
     }
 }
 
-#pragma mark - Bundle ID 伪装
-
-// 重签/多开会改掉 Bundle ID，微信服务器据此把客户端判成测试/非正式渠道，
-// 弹「账号没有测试功能，请下载最新版」。进程内把主 Bundle 的 ID 报回官方值。
-static NSString *(*YSOriginalBundleIdentifier)(id, SEL);
-static NSString *YSBundleIdentifier(id self, SEL _cmd) {
-    if (self == [NSBundle mainBundle]) return @"com.tencent.xin";
-    return YSOriginalBundleIdentifier ? YSOriginalBundleIdentifier(self, _cmd) : nil;
-}
-
-static void YSInstallBundleIDSpoof(void) {
-    Method method = class_getInstanceMethod([NSBundle class], @selector(bundleIdentifier));
-    if (!method) return;
-    YSOriginalBundleIdentifier = (void *)method_getImplementation(method);
-    method_setImplementation(method, (IMP)YSBundleIdentifier);
-}
-
 __attribute__((constructor))
 static void YSForwardInit(void) {
     // 重签/多开版微信的 Bundle ID 常被改掉，不能只认 com.tencent.xin，
@@ -221,7 +204,6 @@ static void YSForwardInit(void) {
                            [bundleID containsString:@"xin"] ||
                            [bundleID containsString:@"wechat"];
     NSLog(@"[YSForward] init bundleID=%@ looksLikeWeChat=%d", bundleID, looksLikeWeChat);
-    YSInstallBundleIDSpoof();
 
     dispatch_async(dispatch_get_main_queue(), ^{
         Class cls = [UIViewController class];

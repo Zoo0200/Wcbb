@@ -2,6 +2,7 @@
 #import "YSAdapter.h"
 #import "YSPreferences.h"
 #import <Photos/Photos.h>
+#import <objc/runtime.h>
 
 @implementation YSMoment
 @end
@@ -85,7 +86,7 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
         _mediaLabel.text = @"包含 1 个视频，发表时会先保存到相册并复制文案";
     } else {
         _mediaLabel.text = [NSString stringWithFormat:@"包含 %lu 张图片，发表时会先保存到相册并复制文案",
-                            (unsigned long)self.moment.imageURLs.count];
+                            (unsigned long)MAX(self.moment.imageURLs.count, self.moment.fallbackImages.count)];
     }
 
     UILabel *locationTitle = [[UILabel alloc] init];
@@ -168,8 +169,18 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
     BOOL isVideo = self.moment.videoURL != nil;
     if (isVideo) [urls addObject:self.moment.videoURL];
 
+    NSArray<UIImage *> *fallbackImages = self.moment.fallbackImages ?: @[];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSMutableArray<NSString *> *files = [NSMutableArray array];
+        if (urls.count == 0) {
+            for (UIImage *image in fallbackImages) {
+                NSData *data = UIImageJPEGRepresentation(image, 0.95);
+                if (!data) continue;
+                NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                                  [NSString stringWithFormat:@"%@.jpg", NSUUID.UUID.UUIDString]];
+                if ([data writeToFile:path atomically:YES]) [files addObject:path];
+            }
+        }
         for (NSURL *url in urls) {
             NSData *data = [NSData dataWithContentsOfURL:url];
             if (!data) continue;
@@ -228,6 +239,169 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
 
 @end
 
+
+#pragma mark - 深度扫描兜底（8.0.81 内部结构未知时）
+
+static NSString *YSLastDiagnostic = nil;
+
+static BOOL YSIsSystemClass(Class cls) {
+    NSString *name = NSStringFromClass(cls);
+    return [name hasPrefix:@"NS"] || [name hasPrefix:@"UI"] || [name hasPrefix:@"CA"] ||
+           [name hasPrefix:@"_"] || [name isEqualToString:@"NSObject"];
+}
+
+/// 收集一个对象所有对象型 ivar 的值（只看自定义类层级，防爆）
+static NSArray *YSIvarValues(id object) {
+    NSMutableArray *values = [NSMutableArray array];
+    Class cls = [object class];
+    while (cls && !YSIsSystemClass(cls)) {
+        unsigned int count = 0;
+        Ivar *ivars = class_copyIvarList(cls, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            const char *type = ivar_getTypeEncoding(ivars[i]);
+            if (!type || type[0] != '@') continue;
+            @try {
+                id value = object_getIvar(object, ivars[i]);
+                if (value) [values addObject:value];
+            } @catch (__unused NSException *e) {}
+        }
+        free(ivars);
+        cls = class_getSuperclass(cls);
+    }
+    return values;
+}
+
+static BOOL YSLooksLikeMediaURL(NSString *string, BOOL *isVideo) {
+    NSString *lower = string.lowercaseString;
+    if (![lower hasPrefix:@"http"]) return NO;
+    if ([lower containsString:@"headimg"] || [lower containsString:@"avatar"]) return NO;
+    NSArray *videoExts = @[@".mp4", @".mov", @".m4v"];
+    for (NSString *ext in videoExts) {
+        if ([lower containsString:ext]) { *isVideo = YES; return YES; }
+    }
+    NSArray *imageMarks = @[@".jpg", @".jpeg", @".png", @".webp", @".gif",
+                            @"mmbiz", @"qpic", @"snsvideo", @"wxsns", @"/sns/"];
+    for (NSString *mark in imageMarks) {
+        if ([lower containsString:mark]) { *isVideo = NO; return YES; }
+    }
+    return NO;
+}
+
+/// BFS 深扫 cell 及其模型图，收集文案候选、媒体 URL、界面上已显示的图片
+static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:cell];
+    NSMutableSet *visited = [NSMutableSet set];
+    NSMutableArray<NSString *> *textCandidates = [NSMutableArray array];
+    NSMutableArray<NSURL *> *images = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenURLs = [NSMutableSet set];
+    NSURL *videoURL = nil;
+    NSMutableArray<UIImage *> *fallbackImages = [NSMutableArray array];
+    NSMutableArray<NSString *> *classNames = [NSMutableArray array];
+
+    // 先扫界面：标签文案 + 已显示的大图
+    NSMutableArray<UIView *> *viewQueue = [NSMutableArray arrayWithObject:cell];
+    while (viewQueue.count > 0) {
+        UIView *view = viewQueue.firstObject;
+        [viewQueue removeObjectAtIndex:0];
+        if ([view isKindOfClass:[UILabel class]]) {
+            NSString *text = ((UILabel *)view).text;
+            if (text.length >= 2) [textCandidates addObject:text];
+        }
+        if ([view isKindOfClass:[UIImageView class]]) {
+            UIImage *image = ((UIImageView *)view).image;
+            if (image && image.size.width >= 100 && image.size.height >= 100 &&
+                view.bounds.size.width >= 80) {
+                [fallbackImages addObject:image];
+            }
+        }
+        [viewQueue addObjectsFromArray:view.subviews];
+    }
+
+    NSUInteger scanned = 0;
+    while (queue.count > 0 && scanned < 3000) {
+        id object = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        NSValue *key = [NSValue valueWithPointer:(__bridge void *)object];
+        if ([visited containsObject:key]) continue;
+        [visited addObject:key];
+        scanned++;
+
+        if ([object isKindOfClass:[NSString class]]) {
+            NSString *string = object;
+            BOOL isVideo = NO;
+            if (YSLooksLikeMediaURL(string, &isVideo)) {
+                if (![seenURLs containsObject:string]) {
+                    [seenURLs addObject:string];
+                    NSURL *url = [NSURL URLWithString:string];
+                    if (url) {
+                        if (isVideo) { if (!videoURL) videoURL = url; }
+                        else [images addObject:url];
+                    }
+                }
+            } else if (string.length >= 4 && ![string hasPrefix:@"http"]) {
+                [textCandidates addObject:string];
+            }
+            continue;
+        }
+        if ([object isKindOfClass:[NSURL class]]) {
+            NSString *string = [(NSURL *)object absoluteString];
+            BOOL isVideo = NO;
+            if (string && YSLooksLikeMediaURL(string, &isVideo) && ![seenURLs containsObject:string]) {
+                [seenURLs addObject:string];
+                if (isVideo) { if (!videoURL) videoURL = object; }
+                else [images addObject:object];
+            }
+            continue;
+        }
+        if ([object isKindOfClass:[NSArray class]] || [object isKindOfClass:[NSSet class]]) {
+            for (id item in object) [queue addObject:item];
+            continue;
+        }
+        if ([object isKindOfClass:[NSDictionary class]]) {
+            for (id item in [(NSDictionary *)object allValues]) [queue addObject:item];
+            continue;
+        }
+        if ([object isKindOfClass:[NSData class]] || [object isKindOfClass:[NSNumber class]] ||
+            [object isKindOfClass:[NSDate class]] || [object isKindOfClass:[UIImage class]]) {
+            continue;
+        }
+        NSString *className = NSStringFromClass([object class]);
+        if (classNames.count < 8 && ![classNames containsObject:className]) {
+            [classNames addObject:className];
+        }
+        // UIView 只沿子视图走，不钻系统 ivar
+        if ([object isKindOfClass:[UIView class]]) {
+            for (UIView *subview in ((UIView *)object).subviews) [queue addObject:subview];
+        }
+        [queue addObjectsFromArray:YSIvarValues(object)];
+    }
+
+    // 文案取最长的非日期候选
+    NSString *bestText = @"";
+    for (NSString *candidate in textCandidates) {
+        if ([candidate containsString:@"(昨天)"] || [candidate containsString:@"分钟前"] ||
+            [candidate containsString:@"小时前"]) continue;
+        if (candidate.length > bestText.length && candidate.length < 2000) bestText = candidate;
+    }
+
+    YSLastDiagnostic = [NSString stringWithFormat:@"cell=%@ 扫描=%lu 文案=%lu字 图片URL=%lu 视频=%@ 界面图=%lu 类=%@",
+                        NSStringFromClass([cell class]), (unsigned long)scanned,
+                        (unsigned long)bestText.length, (unsigned long)images.count,
+                        videoURL ? @"有" : @"无", (unsigned long)fallbackImages.count,
+                        [classNames componentsJoinedByString:@","]];
+    NSLog(@"[YSForward] %@", YSLastDiagnostic);
+
+    if (bestText.length == 0 && images.count == 0 && !videoURL && fallbackImages.count == 0) {
+        return nil;
+    }
+    YSMoment *moment = [[YSMoment alloc] init];
+    moment.text = bestText;
+    moment.imageURLs = images;
+    moment.videoURL = videoURL;
+    moment.fallbackImages = fallbackImages;
+    return moment;
+}
+
 #pragma mark - Manager
 
 @implementation YSForwardManager
@@ -241,7 +415,7 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
             if (model) break;
         }
     }
-    if (!model) return nil;
+    if (!model) return YSDeepScanMoment(cell);
 
     YSMoment *moment = [[YSMoment alloc] init];
     id text = YSFirstValue(model, YSAdapterTextKeys, YS_COUNT(YSAdapterTextKeys));
@@ -270,9 +444,18 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
         moment.locationName = [name isKindOfClass:[NSString class]] ? name : nil;
     }
 
-    if (moment.text.length == 0 && images.count == 0 && !moment.videoURL) return nil;
+    if (moment.text.length == 0 && images.count == 0 && !moment.videoURL) {
+        YSMoment *scanned = YSDeepScanMoment(cell);
+        if (scanned) {
+            if (!scanned.locationName) scanned.locationName = moment.locationName;
+            return scanned;
+        }
+        return nil;
+    }
     return moment;
 }
+
++ (NSString *)lastDiagnostic { return YSLastDiagnostic ?: @"无"; }
 
 + (void)presentForwardForMoment:(YSMoment *)moment fromViewController:(UIViewController *)presenter {
     YSForwardComposeViewController *compose = [[YSForwardComposeViewController alloc] init];

@@ -6,12 +6,14 @@
 @property (nonatomic, copy) NSArray<NSURL *> *imageURLs;
 @property (nonatomic, strong) NSURL *videoURL;
 @property (nonatomic, copy) NSString *locationName;
+@property (nonatomic, copy) NSArray<UIImage *> *fallbackImages;
 @end
 
 @interface YSForwardManager : NSObject
 
 /// 从朋友圈 cell 上提取动态内容；提取不到返回 nil
 + (YSMoment *)momentFromCell:(UITableViewCell *)cell;
++ (NSString *)lastDiagnostic;
 
 /// 弹出转发确认页（文案可改、定位按开关处理、确认后走原生发表或保存到相册）
 + (void)presentForwardForMoment:(YSMoment *)moment fromViewController:(UIViewController *)presenter;

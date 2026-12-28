@@ -1,7 +1,6 @@
 #import "YSForwardManager.h"
 #import "YSAdapter.h"
 #import "YSPreferences.h"
-#import <Photos/Photos.h>
 #import <objc/runtime.h>
 
 @implementation YSMoment
@@ -89,9 +88,9 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
     _mediaLabel.font = [UIFont systemFontOfSize:14];
     _mediaLabel.textColor = [UIColor secondaryLabelColor];
     if (self.moment.videoURL) {
-        _mediaLabel.text = @"包含 1 个视频，发表时会先保存到相册并复制文案";
+        _mediaLabel.text = @"包含 1 个视频，发表时会下载并打开分享（不存相册），文案自动复制";
     } else {
-        _mediaLabel.text = [NSString stringWithFormat:@"包含 %lu 张图片，发表时会先保存到相册并复制文案",
+        _mediaLabel.text = [NSString stringWithFormat:@"包含 %lu 张图片，发表时会下载并打开分享（不存相册），文案自动复制",
                             (unsigned long)MAX(self.moment.imageURLs.count, self.moment.fallbackImages.count)];
     }
 
@@ -147,7 +146,7 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
     return text;
 }
 
-/// 尝试跳微信原生发表页；类不存在/实例化失败返回 NO，走保存相册兜底
+/// 尝试跳微信原生发表页；类不存在/实例化失败返回 NO，走下载分享兜底
 - (BOOL)tryNativeCompose {
     for (NSUInteger i = 0; i < YS_COUNT(YSAdapterComposeVCNames); i++) {
         Class cls = NSClassFromString(YSAdapterComposeVCNames[i]);
@@ -171,7 +170,7 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
 - (void)publish {
     if ([self tryNativeCompose]) return;
 
-    // 兜底：媒体存相册 + 文案进剪贴板，用户到朋友圈选图粘贴即可发表
+    // 兜底：媒体下载后打开系统分享（不存相册）+ 文案进剪贴板
     [_spinner startAnimating];
     self.navigationItem.rightBarButtonItem.enabled = NO;
     [UIPasteboard generalPasteboard].string = [self finalText];
@@ -191,7 +190,7 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
             if ([data writeToFile:path atomically:YES]) [files addObject:path];
         }
         [self updateProgress:1.0];
-        [self saveFilesToPhotos:files isVideo:isVideo];
+        [self presentShareForFiles:files];
         return;
     }
     // 逐个下载并显示进度百分比
@@ -222,7 +221,7 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
         [_session finishTasksAndInvalidate];
         _session = nil;
         [self updateProgress:1.0];
-        [self saveFilesToPhotos:_downloadedFiles isVideo:_isVideoDownload];
+        [self presentShareForFiles:_downloadedFiles];
         return;
     }
     NSURLSessionDownloadTask *task =
@@ -277,46 +276,37 @@ didCompleteWithError:(NSError *)error {
     });
 }
 
-- (void)saveFilesToPhotos:(NSArray<NSString *> *)files isVideo:(BOOL)isVideo {
-    void (^finish)(NSString *) = ^(NSString *message) {
-        [self->_spinner stopAnimating];
-        UIAlertController *alert =
-            [UIAlertController alertControllerWithTitle:@"转发准备好了"
-                                                message:message
-                                         preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-            [self close];
-        }]];
-        [self presentViewController:alert animated:YES completion:nil];
-    };
-
+- (void)presentShareForFiles:(NSArray<NSString *> *)files {
+    [_spinner stopAnimating];
+    self.navigationItem.rightBarButtonItem.enabled = YES;
     if (files.count == 0) {
-        finish(@"文案已复制，但媒体下载失败。可以先手动保存原图/视频，再粘贴文案发表。");
+        UIAlertController *alert =
+            [UIAlertController alertControllerWithTitle:@"媒体下载失败"
+                                                message:@"文案已复制，但媒体没下载下来，换一条动态再试试。"
+                                         preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
         return;
     }
-
-    [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus status) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (status != PHAuthorizationStatusAuthorized && status != PHAuthorizationStatusLimited) {
-                finish(@"文案已复制，但没拿到相册权限，媒体没存上。去设置里允许微信访问照片后再试。");
-                return;
-            }
-            [[PHPhotoLibrary sharedPhotoLibrary] performChanges:^{
-                for (NSString *path in files) {
-                    PHAssetCreationRequest *request = [PHAssetCreationRequest creationRequestForAsset];
-                    [request addResourceWithType:isVideo ? PHAssetResourceTypeVideo : PHAssetResourceTypePhoto
-                                         fileURL:[NSURL fileURLWithPath:path]
-                                         options:nil];
-                }
-            } completionHandler:^(BOOL success, NSError *error) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    finish(success
-                        ? @"媒体已保存到相册，文案已复制。去朋友圈发表时选上这些媒体，粘贴文案即可。"
-                        : [NSString stringWithFormat:@"文案已复制，媒体保存失败：%@", error.localizedDescription ?: @"未知错误"]);
-                });
-            }];
-        });
-    }];
+    // 下载后不存相册：直接打开系统分享，媒体文件+文案一起带上
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSString *path in files) {
+        [items addObject:[NSURL fileURLWithPath:path]];
+    }
+    NSString *text = [self finalText];
+    if (text.length > 0) [items addObject:text];
+    UIActivityViewController *share =
+        [[UIActivityViewController alloc] initWithActivityItems:items
+                                          applicationActivities:nil];
+    share.popoverPresentationController.sourceView = self.view;
+    share.popoverPresentationController.sourceRect =
+        CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+    __weak typeof(self) weakSelf = self;
+    share.completionWithItemsHandler = ^(UIActivityType activityType, BOOL completed,
+                                         NSArray *returnedItems, NSError *activityError) {
+        if (completed) [weakSelf close];
+    };
+    [self presentViewController:share animated:YES completion:nil];
 }
 
 @end

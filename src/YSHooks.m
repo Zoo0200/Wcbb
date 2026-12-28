@@ -273,7 +273,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.3.5", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.3.6", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -293,9 +293,57 @@ static BOOL YSViewContainsText(UIView *view, NSString *text, NSUInteger depth) {
 }
 
 /// 朋友圈点「··」弹出的菜单里有「赞 / 评论」，把「转发」加到它右边
+static void YSReapplyMenuLayout(UIView *candidate) {
+    UIButton *button = [candidate viewWithTag:9912];
+    UIView *line = [candidate viewWithTag:9911];
+    if (!button) return;
+    CGFloat addWidth = 58;
+    __weak UIView *weakCandidate = candidate;
+    __weak UIButton *weakButton = button;
+    __weak UIView *weakLine = line;
+    for (NSNumber *delay in @[@0.0, @0.08, @0.2, @0.4, @0.7]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIView *menu = weakCandidate;
+            UIButton *btn = weakButton;
+            UIView *ln = weakLine;
+            if (!menu || !btn || btn.superview != menu) return;
+            CGFloat orig = [objc_getAssociatedObject(menu, kYSMenuOrigWidthKey)
+                            doubleValue];
+            if (orig > 0 && menu.bounds.size.width < orig + addWidth - 1) {
+                CGRect f = menu.frame;
+                f.size.width = orig + addWidth;
+                menu.frame = f;
+            }
+            UIView *parent = menu.superview;
+            CGFloat parentOrig = [objc_getAssociatedObject(parent,
+                                    kYSMenuOrigWidthKey) doubleValue];
+            if (parent && parentOrig > 0 &&
+                parent.bounds.size.width < parentOrig + addWidth - 1) {
+                CGRect pf = parent.frame;
+                pf.origin.x -= (parentOrig + addWidth - parent.bounds.size.width);
+                pf.size.width = parentOrig + addWidth;
+                parent.frame = pf;
+            }
+            if (menu.bounds.size.width < addWidth + 80) return;
+            btn.frame = CGRectMake(menu.bounds.size.width - addWidth, 0,
+                                   addWidth, menu.bounds.size.height);
+            if (ln && ln.superview == menu) {
+                ln.frame = CGRectMake(menu.bounds.size.width - addWidth, 8, 0.5,
+                                      menu.bounds.size.height - 16);
+            }
+        });
+    }
+}
+
 static void YSTryInjectOperateMenu(UIView *candidate) {
     if (!candidate || !YSPreferences.enabled) return;
-    if (objc_getAssociatedObject(candidate, kYSMenuInjectedKey)) return;
+    if (objc_getAssociatedObject(candidate, kYSMenuInjectedKey)) {
+        // 菜单复用重开时微信会把尺寸改回去，重新加宽定位
+        YSReapplyMenuLayout(candidate);
+        return;
+    }
     CGFloat width = candidate.bounds.size.width;
     CGFloat height = candidate.bounds.size.height;
     if (height < 26 || height > 70 || width < 70 || width > 320) return;

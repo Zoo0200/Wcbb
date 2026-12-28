@@ -928,7 +928,8 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                    ![string containsString:@"ViewController"] &&
                    ![string hasPrefix:@"/var/"] &&
                    ![string hasPrefix:@"gh_"] &&
-                   !(string.length >= 40 &&
+                   ![string hasPrefix:@"v2_"] &&
+                   !(string.length >= 20 &&
                      [string rangeOfString:@" "].location == NSNotFound &&
                      [string rangeOfCharacterFromSet:
                          [[NSCharacterSet characterSetWithCharactersInString:
@@ -1141,7 +1142,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                 [candidate containsString:@"分钟前"] || [candidate containsString:@"小时前"] ||
                 [candidate containsString:@"昨天"] || [candidate isEqualToString:@"赞"] ||
                 [candidate isEqualToString:@"评论"] || [candidate containsString:@"wxid_"] ||
-                [candidate containsString:@" · "]) continue;
+                [candidate containsString:@"·"]) continue;
             if (candidate.length > labelBest.length) labelBest = candidate;
         }
         if (labelBest.length > 0) bestText = labelBest;

@@ -10,6 +10,11 @@ static BOOL YSLoadAlertShown = NO;
 static BOOL YSRegisteredToWCPlugins = NO;
 static const void *kYSGestureInstalledKey = &kYSGestureInstalledKey;
 static const void *kYSSettingsButtonKey = &kYSSettingsButtonKey;
+static const void *kYSMenuInjectedKey = &kYSMenuInjectedKey;
+static const void *kYSMenuCellKey = &kYSMenuCellKey;
+static const void *kYSMenuViewKey = &kYSMenuViewKey;
+static __weak UITableView *YSLastTimelineTableView = nil;
+static __weak UIViewController *YSLastTimelineVC = nil;
 
 static BOOL YSClassNameMatches(UIViewController *vc, NSString *const *names, NSUInteger count) {
     NSString *className = NSStringFromClass([vc class]);
@@ -36,6 +41,7 @@ static UITableView *YSFindTableView(UIView *view) {
 @interface NSObject (YSForwardGesture)
 - (void)ys_handleLongPress:(UILongPressGestureRecognizer *)gesture;
 - (void)ys_openSettings;
+- (void)ys_forwardFromOperateMenu:(UIButton *)sender;
 @end
 
 @implementation NSObject (YSForwardGesture)
@@ -109,6 +115,38 @@ static UITableView *YSFindTableView(UIView *view) {
     [presenter presentViewController:sheet animated:YES completion:nil];
 }
 
+// 点「··」菜单里的「转发」：菜单注入时已绑好 cell，绑不到就按菜单位置反查行
+- (void)ys_forwardFromOperateMenu:(UIButton *)sender {
+    if (!YSPreferences.enabled) return;
+    UITableViewCell *cell = objc_getAssociatedObject(sender, kYSMenuCellKey);
+    UIView *menu = objc_getAssociatedObject(sender, kYSMenuViewKey);
+    if (!cell && menu && YSLastTimelineTableView) {
+        CGPoint point = [menu convertPoint:CGPointMake(CGRectGetMidX(menu.bounds),
+                                                        CGRectGetMaxY(menu.bounds) + 12)
+                                    toView:YSLastTimelineTableView];
+        NSIndexPath *indexPath = [YSLastTimelineTableView indexPathForRowAtPoint:point];
+        if (!indexPath) {
+            indexPath = [YSLastTimelineTableView
+                indexPathForRowAtPoint:CGPointMake(point.x, point.y - 72)];
+        }
+        if (indexPath) cell = [YSLastTimelineTableView cellForRowAtIndexPath:indexPath];
+    }
+    [menu removeFromSuperview];
+    UIViewController *presenter = YSLastTimelineVC;
+    if (!cell || !presenter) return;
+    YSMoment *moment = [YSForwardManager momentFromCell:cell];
+    if (!moment) {
+        UIAlertController *alert =
+            [UIAlertController alertControllerWithTitle:@"没提取到这条动态"
+                                                message:[NSString stringWithFormat:@"把下面这行截图发给插件作者调适配：\n%@", [YSForwardManager lastDiagnostic]]
+                                         preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        [presenter presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+    [YSForwardManager presentForwardForMoment:moment fromViewController:presenter];
+}
+
 @end
 
 #pragma mark - 页面注入
@@ -172,6 +210,8 @@ static void YSInstallOnViewController(UIViewController *vc) {
     if (!isTimeLine) return;
     UITableView *tableView = YSFindTableView(vc.view);
     if (!tableView) return;
+    YSLastTimelineTableView = tableView;
+    YSLastTimelineVC = vc;
     if (objc_getAssociatedObject(tableView, kYSGestureInstalledKey)) return;
     objc_setAssociatedObject(tableView, kYSGestureInstalledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
@@ -197,9 +237,107 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.2.2", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.2.3", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     NSLog(@"[YSForward] registered to WCPluginsMgr");
+}
+
+#pragma mark - 「··」菜单注入转发
+
+static BOOL YSViewContainsText(UIView *view, NSString *text, NSUInteger depth) {
+    if (!view || depth > 3) return NO;
+    if ([view isKindOfClass:[UILabel class]] &&
+        [((UILabel *)view).text isEqualToString:text]) return YES;
+    if ([view isKindOfClass:[UIButton class]] &&
+        [[(UIButton *)view titleForState:UIControlStateNormal] isEqualToString:text]) return YES;
+    for (UIView *subview in view.subviews) {
+        if (YSViewContainsText(subview, text, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+/// 朋友圈点「··」弹出的菜单里有「赞 / 评论」，把「转发」加到它右边
+static void YSTryInjectOperateMenu(UIView *candidate) {
+    if (!candidate || !YSPreferences.enabled) return;
+    if (objc_getAssociatedObject(candidate, kYSMenuInjectedKey)) return;
+    CGFloat width = candidate.bounds.size.width;
+    CGFloat height = candidate.bounds.size.height;
+    if (height < 26 || height > 70 || width < 70 || width > 320) return;
+    if (!YSViewContainsText(candidate, @"赞", 0) ||
+        !YSViewContainsText(candidate, @"评论", 0) ||
+        YSViewContainsText(candidate, @"转发", 0)) return;
+    objc_setAssociatedObject(candidate, kYSMenuInjectedKey, @YES,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    UITableViewCell *cell = nil;
+    for (UIView *view = candidate; view; view = view.superview) {
+        if ([view isKindOfClass:[UITableViewCell class]]) {
+            cell = (UITableViewCell *)view;
+            break;
+        }
+    }
+
+    CGFloat addWidth = 58;
+    CGRect frame = candidate.frame;
+    frame.origin.x -= addWidth;
+    frame.size.width += addWidth;
+    candidate.frame = frame;
+
+    UIView *line = [[UIView alloc] initWithFrame:
+        CGRectMake(candidate.bounds.size.width - addWidth, 8, 0.5,
+                   candidate.bounds.size.height - 16)];
+    line.backgroundColor = [UIColor colorWithWhite:1 alpha:0.25];
+    line.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
+                            UIViewAutoresizingFlexibleHeight;
+    [candidate addSubview:line];
+
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    button.frame = CGRectMake(candidate.bounds.size.width - addWidth, 0,
+                              addWidth, candidate.bounds.size.height);
+    button.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
+                              UIViewAutoresizingFlexibleHeight;
+    [button setTitle:@"转发" forState:UIControlStateNormal];
+    [button setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    button.titleLabel.font = [UIFont systemFontOfSize:14];
+    [button addTarget:button action:@selector(ys_forwardFromOperateMenu:)
+     forControlEvents:UIControlEventTouchUpInside];
+    objc_setAssociatedObject(button, kYSMenuCellKey, cell, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(button, kYSMenuViewKey, candidate, OBJC_ASSOCIATION_ASSIGN);
+    [candidate addSubview:button];
+
+    // 微信菜单有展开动画，动画若把宽度改回去，延迟再补一次
+    __weak UIView *weakCandidate = candidate;
+    __weak UIButton *weakButton = button;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIView *menu = weakCandidate;
+        UIButton *btn = weakButton;
+        if (!menu || !btn || btn.superview != menu) return;
+        if (CGRectGetMaxX(btn.frame) > menu.bounds.size.width + 1) {
+            CGFloat need = CGRectGetMaxX(btn.frame) - menu.bounds.size.width;
+            CGRect f = menu.frame;
+            f.origin.x -= need;
+            f.size.width += need;
+            menu.frame = f;
+        }
+    });
+}
+
+static void (*YSOriginalAddSubview)(id, SEL, UIView *);
+
+static void YSAddSubview(id self, SEL _cmd, UIView *subview) {
+    if (YSOriginalAddSubview) YSOriginalAddSubview(self, _cmd, subview);
+    if (!subview || !YSPreferences.enabled) return;
+    if (subview.bounds.size.height > 80) return;
+    if (!YSViewContainsText(subview, @"赞", 0) &&
+        !YSViewContainsText(subview, @"评论", 0)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *candidate = subview;
+        for (int i = 0; i < 6 && candidate; i++) {
+            YSTryInjectOperateMenu(candidate);
+            candidate = candidate.superview;
+        }
+    });
 }
 
 #pragma mark - Swizzle
@@ -248,6 +386,12 @@ static void YSForwardInit(void) {
         if (!method) return;
         YSOriginalViewDidAppear = (void *)method_getImplementation(method);
         method_setImplementation(method, (IMP)YSViewDidAppear);
+        Method addSubviewMethod = class_getInstanceMethod([UIView class],
+                                                          @selector(addSubview:));
+        if (addSubviewMethod) {
+            YSOriginalAddSubview = (void *)method_getImplementation(addSubviewMethod);
+            method_setImplementation(addSubviewMethod, (IMP)YSAddSubview);
+        }
         NSLog(@"[YSForward] 朋友圈转发插件已加载，总开关=%d 带定位=%d",
               YSPreferences.enabled, YSPreferences.includeLocation);
     });

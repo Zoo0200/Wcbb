@@ -290,15 +290,64 @@ static BOOL YSLooksLikeMediaURL(NSString *string, BOOL *isVideo) {
 /// 安全版深扫：只钻 cell/子视图一层找模型，再扫模型属性（KVC），全程限量防闪退
 static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     NSMutableArray<NSString *> *textCandidates = [NSMutableArray array];
+    NSMutableArray<NSString *> *labelCandidates = [NSMutableArray array];
     NSMutableArray<NSURL *> *images = [NSMutableArray array];
     NSMutableSet<NSString *> *seenURLs = [NSMutableSet set];
     __block NSURL *videoURL = nil;
+    __block NSString *parsedText = nil;
     NSMutableArray<UIImage *> *fallbackImages = [NSMutableArray array];
     NSMutableArray<NSString *> *classNames = [NSMutableArray array];
     NSMutableArray *roots = [NSMutableArray array];
 
+    void (^collectURLString)(NSString *, BOOL) = ^(NSString *urlString, BOOL forceVideo) {
+        if ([seenURLs containsObject:urlString]) return;
+        NSURL *url = [NSURL URLWithString:urlString];
+        if (!url) return;
+        [seenURLs addObject:urlString];
+        if (forceVideo) { if (!videoURL) videoURL = url; }
+        else if (images.count < 9) [images addObject:url];
+    };
+
     void (^collectString)(NSString *) = ^(NSString *string) {
         if (![string isKindOfClass:[NSString class]] || string.length == 0) return;
+        // 微信模型 description 形如 feedId:..., content:title:..., desc:文案, media:({...url[http://...]})
+        // 这种整串不能当文案，要把 desc 和媒体 URL 抠出来。
+        if ([string containsString:@"feedId:"] && [string containsString:@"media:"]) {
+            NSRange descRange = [string rangeOfString:@"desc:"];
+            NSRange mediaRange = [string rangeOfString:@", media:"];
+            if (descRange.location != NSNotFound && mediaRange.location != NSNotFound &&
+                NSMaxRange(descRange) < mediaRange.location && !parsedText) {
+                NSString *desc = [[string substringWithRange:
+                    NSMakeRange(NSMaxRange(descRange), mediaRange.location - NSMaxRange(descRange))]
+                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                if (desc.length > 0 && ![desc isEqualToString:@"Sight"]) parsedText = desc;
+            }
+            NSRegularExpression *urlRegex = [NSRegularExpression
+                regularExpressionWithPattern:@"url\\[(https?://[^\\]]+)\\]" options:0 error:nil];
+            NSArray<NSTextCheckingResult *> *matches =
+                [urlRegex matchesInString:string options:0 range:NSMakeRange(0, string.length)];
+            for (NSTextCheckingResult *match in matches) {
+                NSString *urlString = [string substringWithRange:[match rangeAtIndex:1]];
+                NSUInteger prefixStart = match.range.location > 240 ? match.range.location - 240 : 0;
+                NSString *prefix = [string substringWithRange:
+                    NSMakeRange(prefixStart, match.range.location - prefixStart)];
+                // thumbUrl 是封面图，跳过；dataUrl 才是原图/视频
+                NSRange thumbRange = [prefix rangeOfString:@"thumbUrl" options:NSBackwardsSearch];
+                NSRange dataRange = [prefix rangeOfString:@"dataUrl" options:NSBackwardsSearch];
+                if (thumbRange.location != NSNotFound &&
+                    (dataRange.location == NSNotFound || thumbRange.location > dataRange.location)) {
+                    continue;
+                }
+                BOOL isVideoMedia = NO;
+                NSRange typeRange = [prefix rangeOfString:@"mediaType:" options:NSBackwardsSearch];
+                if (typeRange.location != NSNotFound) {
+                    NSString *tail = [prefix substringFromIndex:NSMaxRange(typeRange)];
+                    isVideoMedia = tail.intValue == 5;
+                }
+                collectURLString(urlString, isVideoMedia);
+            }
+            return;
+        }
         BOOL isVideo = NO;
         if (YSLooksLikeMediaURL(string, &isVideo)) {
             if (![seenURLs containsObject:string]) {
@@ -309,7 +358,10 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                     else if (images.count < 9) [images addObject:url];
                 }
             }
-        } else if (string.length >= 4 && string.length < 2000 && ![string hasPrefix:@"http"]) {
+        } else if (string.length >= 4 && string.length < 500 && ![string hasPrefix:@"http"] &&
+                   ![string hasPrefix:@"{"] && ![string containsString:@"wxid_"] &&
+                   ![string containsString:@"createTime:"] && ![string containsString:@"likeCount:"] &&
+                   ![string containsString:@"idx:"]) {
             [textCandidates addObject:string];
         }
     };
@@ -324,7 +376,11 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         [roots addObject:view];
         if ([view isKindOfClass:[UILabel class]]) {
             NSString *text = ((UILabel *)view).text;
-            if (text.length >= 2) [textCandidates addObject:text];
+            // 文案标签通常占满大半行宽；作者名/时间/定位标签都比较窄，先按宽度过滤
+            if (text.length >= 2 &&
+                view.bounds.size.width >= cell.bounds.size.width * 0.45) {
+                [labelCandidates addObject:text];
+            }
         }
         if ([view isKindOfClass:[UIImageView class]]) {
             UIImage *image = ((UIImageView *)view).image;
@@ -408,11 +464,21 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         }
     }
 
-    NSString *bestText = @"";
-    for (NSString *candidate in textCandidates) {
-        if ([candidate containsString:@"(昨天)"] || [candidate containsString:@"分钟前"] ||
-            [candidate containsString:@"小时前"]) continue;
-        if (candidate.length > bestText.length) bestText = candidate;
+    // 文案优先级：模型 desc 解析 > 界面文案标签 > 其他字符串候选
+    NSString *bestText = parsedText ?: @"";
+    if (bestText.length == 0) {
+        for (NSString *candidate in labelCandidates) {
+            if ([candidate containsString:@"分钟前"] || [candidate containsString:@"小时前"] ||
+                [candidate containsString:@"昨天"] || [candidate isEqualToString:@"赞"] ||
+                [candidate isEqualToString:@"评论"] || [candidate containsString:@"wxid_"]) continue;
+            if (candidate.length > bestText.length) bestText = candidate;
+        }
+    }
+    if (bestText.length == 0) {
+        for (NSString *candidate in textCandidates) {
+            if ([candidate containsString:@"分钟前"] || [candidate containsString:@"小时前"]) continue;
+            if (candidate.length > bestText.length) bestText = candidate;
+        }
     }
 
     YSLastDiagnostic = [NSString stringWithFormat:@"cell=%@ 扫描=%lu 文案=%lu字 图片URL=%lu 视频=%@ 界面图=%lu 类=%@",
@@ -451,6 +517,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     YSMoment *moment = [[YSMoment alloc] init];
     id text = YSFirstValue(model, YSAdapterTextKeys, YS_COUNT(YSAdapterTextKeys));
     moment.text = [text isKindOfClass:[NSString class]] ? text : @"";
+    if ([moment.text containsString:@"feedId:"]) moment.text = @""; // 模型 description 不是文案
 
     NSMutableArray<NSURL *> *images = [NSMutableArray array];
     id mediaList = YSFirstValue(model, YSAdapterMediaListKeys, YS_COUNT(YSAdapterMediaListKeys));

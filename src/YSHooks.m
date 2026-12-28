@@ -116,16 +116,43 @@ static void YSInstallOnViewController(UIViewController *vc) {
     BOOL isSetting = YSClassNameMatches(vc, YSAdapterSettingVCNames, YS_COUNT(YSAdapterSettingVCNames));
     if (!isTimeLine && !isSetting) return;
 
-    // 设置按钮：朋友圈页和微信设置页都加，保证总开关关掉后还能找回来打开
-    if (!objc_getAssociatedObject(vc, kYSSettingsButtonKey)) {
-        objc_setAssociatedObject(vc, kYSSettingsButtonKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        UIBarButtonItem *button = [[UIBarButtonItem alloc] initWithTitle:@"转发设置"
-                                                                   style:UIBarButtonItemStylePlain
-                                                                  target:vc
-                                                                  action:@selector(ys_openSettings)];
-        NSMutableArray *items = [NSMutableArray arrayWithArray:vc.navigationItem.rightBarButtonItems ?: @[]];
-        [items addObject:button];
-        vc.navigationItem.rightBarButtonItems = items;
+    // 设置入口：只放在「我 → 设置」页列表顶部一行「朋友圈转发」，
+    // 点进去是总开关 + 转发带定位开关。不再往朋友圈页/导航栏加按钮。
+    if (isSetting && !objc_getAssociatedObject(vc, kYSSettingsButtonKey)) {
+        UITableView *settingTable = YSFindTableView(vc.view);
+        if (settingTable) {
+            objc_setAssociatedObject(vc, kYSSettingsButtonKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            CGFloat width = settingTable.bounds.size.width > 0 ? settingTable.bounds.size.width : UIScreen.mainScreen.bounds.size.width;
+            UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 56)];
+            row.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+            row.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+            UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 0, width - 60, 56)];
+            title.text = @"朋友圈转发";
+            title.font = [UIFont systemFontOfSize:17];
+            title.textColor = [UIColor labelColor];
+            title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+            [row addSubview:title];
+            UILabel *chevron = [[UILabel alloc] initWithFrame:CGRectMake(width - 36, 0, 20, 56)];
+            chevron.text = @">";
+            chevron.font = [UIFont systemFontOfSize:17];
+            chevron.textColor = [UIColor tertiaryLabelColor];
+            chevron.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+            [row addSubview:chevron];
+            UITapGestureRecognizer *tap =
+                [[UITapGestureRecognizer alloc] initWithTarget:vc action:@selector(ys_openSettings)];
+            [row addGestureRecognizer:tap];
+            UIView *oldHeader = settingTable.tableHeaderView;
+            if (oldHeader) {
+                UIView *container = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 56 + oldHeader.frame.size.height)];
+                container.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+                [container addSubview:row];
+                oldHeader.frame = CGRectMake(0, 56, width, oldHeader.frame.size.height);
+                [container addSubview:oldHeader];
+                settingTable.tableHeaderView = container;
+            } else {
+                settingTable.tableHeaderView = row;
+            }
+        }
     }
 
     if (!isTimeLine) return;

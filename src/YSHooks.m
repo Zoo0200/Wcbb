@@ -6,6 +6,7 @@
 #import "YSSettingsViewController.h"
 
 static BOOL YSLoadAlertShown = NO;
+static BOOL YSRegisteredToWCPlugins = NO;
 static const void *kYSGestureInstalledKey = &kYSGestureInstalledKey;
 static const void *kYSSettingsButtonKey = &kYSSettingsButtonKey;
 
@@ -185,6 +186,25 @@ static void YSInstallOnViewController(UIViewController *vc) {
     [tableView addGestureRecognizer:gesture];
 }
 
+
+// 注册到 wcplugins 收纳插件：WCPluginsMgr 提供
+// registerControllerWithTitle:version:controller: 接口，
+// 注册后「朋友圈转发」会出现在收纳插件的插件列表里，点进去是开关页。
+static void YSRegisterToWCPluginsIfAvailable(void) {
+    if (YSRegisteredToWCPlugins) return;
+    Class mgrClass = NSClassFromString(@"WCPluginsMgr");
+    if (!mgrClass) return; // 收纳插件没注入，下次页面出现再试
+    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+    SEL registerSel = NSSelectorFromString(@"registerControllerWithTitle:version:controller:");
+    if (![mgrClass respondsToSelector:sharedSel]) return;
+    id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
+    if (!mgr || ![mgr respondsToSelector:registerSel]) return;
+    ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
+        @"朋友圈转发", @"1.2.2", [YSSettingsViewController class]);
+    YSRegisteredToWCPlugins = YES;
+    NSLog(@"[YSForward] registered to WCPluginsMgr");
+}
+
 #pragma mark - Swizzle
 
 static void (*YSOriginalViewDidAppear)(id, SEL, BOOL);
@@ -208,6 +228,7 @@ static void YSViewDidAppear(id self, SEL _cmd, BOOL animated) {
                 [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
                 [vc presentViewController:alert animated:YES completion:nil];
             }
+            YSRegisterToWCPluginsIfAvailable();
             YSInstallOnViewController(vc);
         });
     }

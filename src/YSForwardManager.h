@@ -8,6 +8,7 @@
 @property (nonatomic, copy) NSString *locationName;
 @property (nonatomic, copy) NSArray<UIImage *> *fallbackImages;
 @property (nonatomic, strong) id dataItem;
+@property (nonatomic, strong) id nativePresenter;
 @end
 
 @interface YSForwardManager : NSObject

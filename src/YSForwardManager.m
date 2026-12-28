@@ -1043,12 +1043,21 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     for (id root in roots) { [queue addObject:root]; [depths addObject:@0]; }
     NSMutableSet *visited = [NSMutableSet set];
     __block id capturedDataItem = nil;
+    __block id capturedPresenter = nil;
     NSUInteger scanned = 0;
     while (queue.count > 0 && scanned < 600) {
         id object = queue.firstObject;
         if (!capturedDataItem &&
             [NSStringFromClass([object class]) isEqualToString:@"WCDataItem"]) {
             capturedDataItem = object;
+        }
+        if (!capturedPresenter &&
+            ([object respondsToSelector:
+                NSSelectorFromString(@"presentImageCommitViewController:wcDataItem:")] ||
+             [object respondsToSelector:NSSelectorFromString(
+                @"presentVideoCommitViewController:backgroundView:wcDataItem:")])) {
+            capturedPresenter = object;
+            YSLog(@"native presenter found %@", NSStringFromClass([object class]));
         }
         NSUInteger depth = depths.firstObject.unsignedIntegerValue;
         [queue removeObjectAtIndex:0];
@@ -1216,6 +1225,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     moment.fallbackImages = fallbackImages;
     moment.locationName = parsedLocation;
     moment.dataItem = capturedDataItem;
+    moment.nativePresenter = capturedPresenter;
     return moment;
 }
 
@@ -1320,7 +1330,9 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
               facade ? NSStringFromClass([facade class]) : @"(nil)",
               [facade respondsToSelector:imageSel],
               [facade respondsToSelector:videoSel]);
-        if (facade && ([facade respondsToSelector:imageSel] ||
+        if (moment.nativePresenter) {
+            presenter = moment.nativePresenter;
+        } else if (facade && ([facade respondsToSelector:imageSel] ||
                        [facade respondsToSelector:videoSel])) {
             presenter = facade;
         }

@@ -599,7 +599,9 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
     NSString *str = base.absoluteString;
     NSArray<NSString *> *suffixes = @[@"/0", @"/2000", @"/132"];
     if (_variantIndex > 0 && !_isVideoDownload) {
-        NSString *trimmed = [str stringByDeletingLastPathComponent];
+        NSRange slash = [str rangeOfString:@"/" options:NSBackwardsSearch];
+        NSString *trimmed = slash.location != NSNotFound
+            ? [str substringToIndex:slash.location] : str;
         if (_variantIndex - 1 < suffixes.count) {
             str = [trimmed stringByAppendingString:suffixes[_variantIndex - 1]];
         }
@@ -685,6 +687,21 @@ didCompleteWithError:(NSError *)error {
 
 - (void)finishWithFiles:(NSArray<NSString *> *)files {
     [_spinner stopAnimating];
+    if (files.count == 0 && self.moment.fallbackImages.count > 0) {
+        NSMutableArray<NSString *> *fallbackFiles = [NSMutableArray array];
+        for (UIImage *image in self.moment.fallbackImages) {
+            NSData *data = UIImageJPEGRepresentation(image, 0.95);
+            if (!data) continue;
+            NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"%@.jpg", NSUUID.UUID.UUIDString]];
+            if ([data writeToFile:path atomically:YES]) {
+                [fallbackFiles addObject:path];
+            }
+        }
+        YSLog(@"download failed, fallback interface images=%lu",
+              (unsigned long)fallbackFiles.count);
+        files = fallbackFiles;
+    }
     if (files.count > 0 && [self openNativeComposeWithFiles:files]) return;
     [self presentShareForFiles:files];
 }
@@ -697,7 +714,9 @@ didCompleteWithError:(NSError *)error {
             [UIAlertController alertControllerWithTitle:@"媒体下载失败"
                                                 message:@"文案已复制，但媒体没下载下来，换一条动态再试试。"
                                          preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+        __weak typeof(self) weakSelf2 = self;
+        [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault
+            handler:^(__unused UIAlertAction *action) { [weakSelf2 close]; }]];
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }
@@ -899,16 +918,24 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
             NSString *text = ((UILabel *)view).text;
             // 文案标签通常占满大半行宽；作者名/时间/定位标签都比较窄，先按宽度过滤
             if (text.length >= 2 &&
+                ![text hasPrefix:@"20"] &&
                 view.bounds.size.width >= cell.bounds.size.width * 0.45) {
                 [labelCandidates addObject:text];
             }
         }
+        UIImage *viewImage = nil;
         if ([view isKindOfClass:[UIImageView class]]) {
-            UIImage *image = ((UIImageView *)view).image;
-            if (image && image.size.width >= 100 && image.size.height >= 100 &&
-                view.bounds.size.width >= 80 && fallbackImages.count < 9) {
-                [fallbackImages addObject:image];
-            }
+            viewImage = ((UIImageView *)view).image;
+        } else if ([view respondsToSelector:@selector(image)]) {
+            @try {
+                id img = [view valueForKey:@"image"];
+                if ([img isKindOfClass:[UIImage class]]) viewImage = img;
+            } @catch (__unused NSException *e) {}
+        }
+        if (viewImage && viewImage.size.width >= 80 && viewImage.size.height >= 80 &&
+            view.bounds.size.width >= 60 && fallbackImages.count < 9 &&
+            ![fallbackImages containsObject:viewImage]) {
+            [fallbackImages addObject:viewImage];
         }
         [viewQueue addObjectsFromArray:view.subviews];
     }

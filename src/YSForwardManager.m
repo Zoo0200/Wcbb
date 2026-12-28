@@ -352,6 +352,24 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
         UIViewController *compose = nil;
         // 注意：initWithImages:contacts: 期望的是微信图片模型而非 UIImage，
         // 传 UIImage 会崩 m_processState，改走本地路径方法
+        if (videoPath) {
+            Class draftClass = NSClassFromString(@"SightDraft");
+            SEL initSightSel = NSSelectorFromString(@"initWithSightDraft:");
+            if (draftClass && [cls instancesRespondToSelector:initSightSel]) {
+                @try {
+                    id draft = [[draftClass alloc] init];
+                    [draft setValue:videoPath forKey:@"draftItemVideoPath"];
+                    @try { [draft setValue:videoPath forKey:@"mj_originVideoFilePath"]; }
+                    @catch (__unused NSException *e) {}
+                    compose = ((id (*)(id, SEL, id))objc_msgSend)(
+                        [cls alloc], initSightSel, draft);
+                    YSLog(@"compose initWithSightDraft ok=%d", compose != nil);
+                } @catch (NSException *e) {
+                    YSLog(@"initWithSightDraft exception %@", e.reason);
+                    compose = nil;
+                }
+            }
+        }
         if (!compose) {
             @try { compose = [[cls alloc] init]; } @catch (__unused NSException *e) {}
         }
@@ -691,7 +709,7 @@ didCompleteWithError:(NSError *)error {
 
 - (void)finishWithFiles:(NSArray<NSString *> *)files {
     [_spinner stopAnimating];
-    if (files.count == 0 && self.moment.fallbackImages.count > 0) {
+    if (self.moment.fallbackImages.count > files.count) {
         NSMutableArray<NSString *> *fallbackFiles = [NSMutableArray array];
         for (UIImage *image in self.moment.fallbackImages) {
             NSData *data = UIImageJPEGRepresentation(image, 0.95);
@@ -812,6 +830,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
     __block NSString *parsedText = nil;
     __block NSString *parsedLocation = nil;
     NSMutableArray<UIImage *> *fallbackImages = [NSMutableArray array];
+    __block BOOL hasMediaView = NO;
     NSMutableArray<NSString *> *classNames = [NSMutableArray array];
     NSMutableArray *roots = [NSMutableArray array];
 
@@ -949,6 +968,12 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
             } @catch (__unused NSException *e) {}
         }
         NSString *viewClassName = NSStringFromClass([view class]);
+        if ([viewClassName containsString:@"ImageGrid"] ||
+            [viewClassName containsString:@"TemplateGrid"] ||
+            [viewClassName containsString:@"TemplateVideo"] ||
+            [viewClassName containsString:@"NodeVideo"]) {
+            hasMediaView = YES;
+        }
         if (!viewImage && view.layer.contents &&
             ([viewClassName containsString:@"Image"] ||
              [viewClassName containsString:@"Photo"] ||
@@ -1133,6 +1158,11 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                                 withObject:url];
             byKey[key] = url;
         }
+    }
+    if (!hasMediaView) {
+        deduped = [NSMutableArray array];
+        videoURL = nil;
+        fallbackImages = [NSMutableArray array];
     }
     moment.imageURLs = deduped;
     moment.videoURL = videoURL;

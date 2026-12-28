@@ -11,6 +11,10 @@ static NSString *const YSAdapterTimeLineVCNames[] = {
     @"TimeLineViewController",
     @"WCSnsTimeLineViewController",
     @"MomentsViewController",
+    // 子串匹配兜底：类名带这些词就当朋友圈页
+    @"TimeLine",
+    @"SnsTimeLine",
+    @"Moment",
 };
 
 /// 微信设置页控制器类名候选（命中就加「转发设置」按钮）

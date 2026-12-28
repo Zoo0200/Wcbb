@@ -5,6 +5,7 @@
 #import "YSForwardManager.h"
 #import "YSSettingsViewController.h"
 
+static BOOL YSLoadAlertShown = NO;
 static const void *kYSGestureInstalledKey = &kYSGestureInstalledKey;
 static const void *kYSSettingsButtonKey = &kYSSettingsButtonKey;
 
@@ -149,16 +150,33 @@ static void YSViewDidAppear(id self, SEL _cmd, BOOL animated) {
     if (YSOriginalViewDidAppear) YSOriginalViewDidAppear(self, _cmd, animated);
     if ([self isKindOfClass:[UIViewController class]]) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            YSInstallOnViewController((UIViewController *)self);
+            UIViewController *vc = (UIViewController *)self;
+            // 诊断提示：注入成功且被主程序加载，打开微信就会弹一次。
+            // 没弹 = dylib 没被加载（注入方式问题）；弹了但朋友圈没反应 = 类名适配问题。
+            if (!YSLoadAlertShown && vc.view.window) {
+                YSLoadAlertShown = YES;
+                UIAlertController *alert =
+                    [UIAlertController alertControllerWithTitle:@"YSForward 已加载"
+                                                        message:@"朋友圈转发插件注入成功。去朋友圈长按图文/视频试试转发，右上角有「转发设置」。"
+                                                 preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                [vc presentViewController:alert animated:YES completion:nil];
+            }
+            YSInstallOnViewController(vc);
         });
     }
 }
 
 __attribute__((constructor))
 static void YSForwardInit(void) {
-    // 只在微信里生效，注入到别的 App 直接不干活
-    NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
-    if (![bundleID isEqualToString:@"com.tencent.xin"]) return;
+    // 重签/多开版微信的 Bundle ID 常被改掉，不能只认 com.tencent.xin，
+    // 否则插件注入成功也会直接不干活。含 tencent/xin/wechat 任一就生效；
+    // 实在认不出也照常加载（靠朋友圈类名命中才挂手势，误伤面很小）。
+    NSString *bundleID = [[NSBundle mainBundle].bundleIdentifier lowercaseString] ?: @"";
+    BOOL looksLikeWeChat = [bundleID containsString:@"tencent"] ||
+                           [bundleID containsString:@"xin"] ||
+                           [bundleID containsString:@"wechat"];
+    NSLog(@"[YSForward] init bundleID=%@ looksLikeWeChat=%d", bundleID, looksLikeWeChat);
 
     dispatch_async(dispatch_get_main_queue(), ^{
         Class cls = [UIViewController class];

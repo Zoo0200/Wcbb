@@ -298,6 +298,35 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
 }
 
 /// 下载完成后直接进微信原生「分享到朋友圈」页，文案/媒体/定位都填好
+
+static void YSLogClassInfo(Class cls, NSString *tag) {
+    if (!cls) return;
+    NSDictionary *types = YSPropertyTypes(cls);
+    NSMutableString *line = [NSMutableString stringWithFormat:@"%@ %@ props:",
+                             tag, NSStringFromClass(cls)];
+    for (NSString *prop in [types.allKeys sortedArrayUsingSelector:
+                            @selector(compare:)]) {
+        [line appendFormat:@" %@:%@", prop, types[prop]];
+    }
+    YSLog(@"%@", line);
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    NSMutableString *mline = [NSMutableString stringWithFormat:@"%@ %@ methods:",
+                              tag, NSStringFromClass(cls)];
+    for (unsigned int i = 0; i < count; i++) {
+        NSString *name = NSStringFromSelector(method_getName(methods[i]));
+        NSString *lower = name.lowercaseString;
+        if ([lower containsString:@"media"] || [lower containsString:@"image"] ||
+            [lower containsString:@"dataitem"] || [lower containsString:@"sight"] ||
+            [lower containsString:@"poi"] || [lower containsString:@"location"] ||
+            [lower containsString:@"asset"] || [lower containsString:@"photo"]) {
+            [mline appendFormat:@" %@", name];
+        }
+    }
+    free(methods);
+    YSLog(@"%@", mline);
+}
+
 - (BOOL)openNativeComposeWithFiles:(NSArray<NSString *> *)files {
     NSString *text = [self finalText];
     NSString *locationName = ([self locationOn] &&
@@ -374,6 +403,72 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
                         }
                         [compose setValue:loc forKey:prop];
                     }
+                }
+            } @catch (__unused NSException *e) {}
+        }
+        // postingDataItem(WCDataItem) 多半装媒体，poiInfo(WCLocationInfo) 装定位
+        YSLogClassInfo(NSClassFromString(@"WCDataItem"), @"dataItem");
+        YSLogClassInfo(NSClassFromString(@"WCLocationInfo"), @"poi");
+        YSLogClassInfo(cls, @"compose");
+        @try {
+            id dataItem = [compose valueForKey:@"postingDataItem"];
+            if (!dataItem) {
+                Class itemClass = NSClassFromString(@"WCDataItem");
+                if (itemClass) {
+                    dataItem = [[itemClass alloc] init];
+                    [compose setValue:dataItem forKey:@"postingDataItem"];
+                }
+            }
+            if (dataItem) {
+                NSDictionary *itemTypes = YSPropertyTypes([dataItem class]);
+                for (NSString *prop in itemTypes) {
+                    NSString *lower = prop.lowercaseString;
+                    NSString *type = itemTypes[prop];
+                    @try {
+                        if ([type containsString:@"Array"] &&
+                            ([lower containsString:@"media"] ||
+                             [lower containsString:@"image"] ||
+                             [lower containsString:@"photo"] ||
+                             [lower containsString:@"asset"])) {
+                            if (images.count > 0) {
+                                [dataItem setValue:images forKey:prop];
+                                YSLog(@"dataItem set %@ images=%lu", prop,
+                                      (unsigned long)images.count);
+                            } else if (videoPath) {
+                                [dataItem setValue:@[videoPath] forKey:prop];
+                                YSLog(@"dataItem set %@ video", prop);
+                            }
+                        } else if ([type isEqualToString:@"NSString"] &&
+                                   ([lower isEqualToString:@"contentdesc"] ||
+                                    [lower isEqualToString:@"desc"] ||
+                                    [lower isEqualToString:@"content"] ||
+                                    [lower isEqualToString:@"text"]) &&
+                                   text.length > 0) {
+                            [dataItem setValue:text forKey:prop];
+                        }
+                    } @catch (__unused NSException *e) {}
+                }
+            }
+        } @catch (__unused NSException *e) {}
+        if (locationName) {
+            @try {
+                Class poiClass = NSClassFromString(@"WCLocationInfo");
+                if (poiClass) {
+                    id poi = [[poiClass alloc] init];
+                    NSDictionary *poiTypes = YSPropertyTypes(poiClass);
+                    for (NSString *prop in poiTypes) {
+                        NSString *lower = prop.lowercaseString;
+                        if ([poiTypes[prop] isEqualToString:@"NSString"] &&
+                            ([lower containsString:@"name"] ||
+                             [lower containsString:@"title"] ||
+                             [lower containsString:@"address"])) {
+                            @try { [poi setValue:locationName forKey:prop]; }
+                            @catch (__unused NSException *e) {}
+                        }
+                    }
+                    [compose setValue:poi forKey:@"poiInfo"];
+                    [compose setValue:@YES forKey:@"bShowLocation"];
+                    YSLog(@"poiInfo set %@", locationName);
                 }
             } @catch (__unused NSException *e) {}
         }
@@ -837,6 +932,10 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                         videoURL ? @"有" : @"无", (unsigned long)fallbackImages.count,
                         [classNames componentsJoinedByString:@","]];
     YSLog(@"%@", YSLastDiagnostic);
+    YSLog(@"extract text=%@ imageURLs=%@ videoURL=%@ location=%@",
+          [moment.text substringToIndex:MIN(moment.text.length, 60)],
+          moment.imageURLs, moment.videoURL ?: @"(none)",
+          moment.locationName ?: @"(none)");
 
     if (bestText.length == 0 && images.count == 0 && !videoURL && fallbackImages.count == 0) {
         return nil;

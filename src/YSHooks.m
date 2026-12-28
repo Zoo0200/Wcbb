@@ -263,7 +263,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.3.1", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.3.2", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -294,8 +294,14 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
         YSViewContainsText(candidate, @"转发", 0)) return;
     objc_setAssociatedObject(candidate, kYSMenuInjectedKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    YSLog(@"menu inject class=%@ frame=%@", NSStringFromClass([candidate class]),
-          NSStringFromCGRect(candidate.frame));
+    NSMutableString *chain = [NSMutableString string];
+    UIView *ancestor = candidate;
+    for (int i = 0; i < 5 && ancestor; i++) {
+        [chain appendFormat:@" [%@ %@ clips=%d]", NSStringFromClass([ancestor class]),
+         NSStringFromCGRect(ancestor.frame), ancestor.clipsToBounds];
+        ancestor = ancestor.superview;
+    }
+    YSLog(@"menu inject chain=%@", chain);
 
     UITableViewCell *cell = nil;
     for (UIView *view = candidate; view; view = view.superview) {

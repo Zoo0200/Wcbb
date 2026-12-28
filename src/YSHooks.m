@@ -113,14 +113,19 @@ static UITableView *YSFindTableView(UIView *view) {
 
 static void YSInstallOnViewController(UIViewController *vc) {
     BOOL isTimeLine = YSClassNameMatches(vc, YSAdapterTimeLineVCNames, YS_COUNT(YSAdapterTimeLineVCNames));
-    // 设置页必须精确命中微信自己的设置 VC，且标题为「设置」，
-    // 否则其他插件的设置页（如黄白助手）也会被塞入入口并遮挡其功能。
+    // 设置入口：标题必须是「设置」且类名含 Setting（微信自己的设置页），
+    // 其他插件页面标题不是「设置」（如黄白助手），不会被塞入遮挡。
     BOOL isSetting = NO;
     {
         NSString *className = NSStringFromClass([vc class]);
+        BOOL classLooksSetting = [className localizedCaseInsensitiveContainsString:@"Setting"];
+        BOOL titleIsSetting = [vc.title isEqualToString:@"设置"];
         for (NSUInteger i = 0; i < YS_COUNT(YSAdapterSettingVCNames); i++) {
             if ([className isEqualToString:YSAdapterSettingVCNames[i]]) { isSetting = YES; break; }
         }
+        if (!isSetting) isSetting = classLooksSetting && titleIsSetting;
+        if (isSetting && vc.title.length > 0 && !titleIsSetting) isSetting = NO;
+    }
         if (isSetting && vc.title.length > 0 && ![vc.title isEqualToString:@"设置"]) {
             isSetting = NO;
         }

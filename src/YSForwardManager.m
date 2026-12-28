@@ -287,22 +287,41 @@ static BOOL YSLooksLikeMediaURL(NSString *string, BOOL *isVideo) {
     return NO;
 }
 
-/// BFS 深扫 cell 及其模型图，收集文案候选、媒体 URL、界面上已显示的图片
+/// 安全版深扫：只钻 cell/子视图一层找模型，再扫模型属性（KVC），全程限量防闪退
 static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
-    NSMutableArray *queue = [NSMutableArray arrayWithObject:cell];
-    NSMutableSet *visited = [NSMutableSet set];
     NSMutableArray<NSString *> *textCandidates = [NSMutableArray array];
     NSMutableArray<NSURL *> *images = [NSMutableArray array];
     NSMutableSet<NSString *> *seenURLs = [NSMutableSet set];
     NSURL *videoURL = nil;
     NSMutableArray<UIImage *> *fallbackImages = [NSMutableArray array];
     NSMutableArray<NSString *> *classNames = [NSMutableArray array];
+    NSMutableArray *roots = [NSMutableArray array];
 
-    // 先扫界面：标签文案 + 已显示的大图
+    void (^collectString)(NSString *) = ^(NSString *string) {
+        if (![string isKindOfClass:[NSString class]] || string.length == 0) return;
+        BOOL isVideo = NO;
+        if (YSLooksLikeMediaURL(string, &isVideo)) {
+            if (![seenURLs containsObject:string]) {
+                [seenURLs addObject:string];
+                NSURL *url = [NSURL URLWithString:string];
+                if (url) {
+                    if (isVideo) { if (!videoURL) videoURL = url; }
+                    else if (images.count < 9) [images addObject:url];
+                }
+            }
+        } else if (string.length >= 4 && string.length < 2000 && ![string hasPrefix:@"http"]) {
+            [textCandidates addObject:string];
+        }
+    };
+
+    // 1) 界面层：标签文案 + 已显示大图 + 子视图本身作为模型根
     NSMutableArray<UIView *> *viewQueue = [NSMutableArray arrayWithObject:cell];
-    while (viewQueue.count > 0) {
+    NSUInteger viewCount = 0;
+    while (viewQueue.count > 0 && viewCount < 300) {
         UIView *view = viewQueue.firstObject;
         [viewQueue removeObjectAtIndex:0];
+        viewCount++;
+        [roots addObject:view];
         if ([view isKindOfClass:[UILabel class]]) {
             NSString *text = ((UILabel *)view).text;
             if (text.length >= 2) [textCandidates addObject:text];
@@ -310,78 +329,90 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         if ([view isKindOfClass:[UIImageView class]]) {
             UIImage *image = ((UIImageView *)view).image;
             if (image && image.size.width >= 100 && image.size.height >= 100 &&
-                view.bounds.size.width >= 80) {
+                view.bounds.size.width >= 80 && fallbackImages.count < 9) {
                 [fallbackImages addObject:image];
             }
         }
         [viewQueue addObjectsFromArray:view.subviews];
     }
 
+    // 2) 对象图：BFS 限深限量，只跟自定义类，属性走 KVC（@try 保护）
+    NSMutableArray *queue = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *depths = [NSMutableArray array];
+    for (id root in roots) { [queue addObject:root]; [depths addObject:@0]; }
+    NSMutableSet *visited = [NSMutableSet set];
     NSUInteger scanned = 0;
-    while (queue.count > 0 && scanned < 3000) {
+    while (queue.count > 0 && scanned < 600) {
         id object = queue.firstObject;
+        NSUInteger depth = depths.firstObject.unsignedIntegerValue;
         [queue removeObjectAtIndex:0];
+        [depths removeObjectAtIndex:0];
+        if (!object) continue;
         NSValue *key = [NSValue valueWithPointer:(__bridge void *)object];
         if ([visited containsObject:key]) continue;
         [visited addObject:key];
         scanned++;
+        if (depth > 4) continue;
 
-        if ([object isKindOfClass:[NSString class]]) {
-            NSString *string = object;
-            BOOL isVideo = NO;
-            if (YSLooksLikeMediaURL(string, &isVideo)) {
-                if (![seenURLs containsObject:string]) {
-                    [seenURLs addObject:string];
-                    NSURL *url = [NSURL URLWithString:string];
-                    if (url) {
-                        if (isVideo) { if (!videoURL) videoURL = url; }
-                        else [images addObject:url];
-                    }
-                }
-            } else if (string.length >= 4 && ![string hasPrefix:@"http"]) {
-                [textCandidates addObject:string];
-            }
-            continue;
-        }
-        if ([object isKindOfClass:[NSURL class]]) {
-            NSString *string = [(NSURL *)object absoluteString];
-            BOOL isVideo = NO;
-            if (string && YSLooksLikeMediaURL(string, &isVideo) && ![seenURLs containsObject:string]) {
-                [seenURLs addObject:string];
-                if (isVideo) { if (!videoURL) videoURL = object; }
-                else [images addObject:object];
-            }
-            continue;
-        }
+        if ([object isKindOfClass:[NSString class]]) { collectString(object); continue; }
+        if ([object isKindOfClass:[NSURL class]]) { collectString([(NSURL *)object absoluteString]); continue; }
         if ([object isKindOfClass:[NSArray class]] || [object isKindOfClass:[NSSet class]]) {
-            for (id item in object) [queue addObject:item];
+            NSUInteger n = 0;
+            for (id item in object) {
+                if (n++ >= 30 || queue.count > 2000) break;
+                [queue addObject:item]; [depths addObject:@(depth + 1)];
+            }
             continue;
         }
         if ([object isKindOfClass:[NSDictionary class]]) {
-            for (id item in [(NSDictionary *)object allValues]) [queue addObject:item];
+            NSUInteger n = 0;
+            for (id item in [(NSDictionary *)object allValues]) {
+                if (n++ >= 30 || queue.count > 2000) break;
+                [queue addObject:item]; [depths addObject:@(depth + 1)];
+            }
             continue;
         }
         if ([object isKindOfClass:[NSData class]] || [object isKindOfClass:[NSNumber class]] ||
-            [object isKindOfClass:[NSDate class]] || [object isKindOfClass:[UIImage class]]) {
+            [object isKindOfClass:[NSDate class]] || [object isKindOfClass:[UIImage class]] ||
+            [object isKindOfClass:[NSValue class]]) {
             continue;
         }
-        NSString *className = NSStringFromClass([object class]);
-        if (classNames.count < 8 && ![classNames containsObject:className]) {
+        Class cls = [object class];
+        if (YSIsSystemClass(cls)) continue;
+        NSString *className = NSStringFromClass(cls);
+        if (classNames.count < 10 && ![classNames containsObject:className]) {
             [classNames addObject:className];
         }
-        // UIView 只沿子视图走，不钻系统 ivar
-        if ([object isKindOfClass:[UIView class]]) {
-            for (UIView *subview in ((UIView *)object).subviews) [queue addObject:subview];
+        // 只读声明属性，逐个 KVC，异常跳过；不碰裸 ivar（弱引用悬垂会闪退）
+        Class walk = cls;
+        while (walk && !YSIsSystemClass(walk)) {
+            unsigned int count = 0;
+            objc_property_t *props = class_copyPropertyList(walk, &count);
+            for (unsigned int i = 0; i < count && queue.count <= 2000; i++) {
+                const char *name = property_getName(props[i]);
+                if (!name) continue;
+                NSString *propName = [NSString stringWithUTF8String:name];
+                if ([propName isEqualToString:@"superview"] || [propName isEqualToString:@"subviews"] ||
+                    [propName isEqualToString:@"window"] || [propName isEqualToString:@"nextResponder"] ||
+                    [propName isEqualToString:@"delegate"] || [propName isEqualToString:@"dataSource"]) {
+                    continue;
+                }
+                const char *attrs = property_getAttributes(props[i]);
+                if (!attrs || attrs[1] != '@') continue; // 只跟对象型属性
+                id value = nil;
+                @try { value = [object valueForKey:propName]; } @catch (__unused NSException *e) {}
+                if (value) { [queue addObject:value]; [depths addObject:@(depth + 1)]; }
+            }
+            free(props);
+            walk = class_getSuperclass(walk);
         }
-        [queue addObjectsFromArray:YSIvarValues(object)];
     }
 
-    // 文案取最长的非日期候选
     NSString *bestText = @"";
     for (NSString *candidate in textCandidates) {
         if ([candidate containsString:@"(昨天)"] || [candidate containsString:@"分钟前"] ||
             [candidate containsString:@"小时前"]) continue;
-        if (candidate.length > bestText.length && candidate.length < 2000) bestText = candidate;
+        if (candidate.length > bestText.length) bestText = candidate;
     }
 
     YSLastDiagnostic = [NSString stringWithFormat:@"cell=%@ 扫描=%lu 文案=%lu字 图片URL=%lu 视频=%@ 界面图=%lu 类=%@",

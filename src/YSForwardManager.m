@@ -517,7 +517,6 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     }
                     if (videoPath) {
                         YSLogClassInfo(NSClassFromString(@"SightDraft"), @"sightDraft");
-                        [imagePaths addObject:videoPath];
                     }
                     for (NSString *selName in @[@"overwriteImagesWithLocalPaths:",
                                                 @"fillImagesInNonPhotoPageWithLocalPaths:"]) {
@@ -968,11 +967,21 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
             } @catch (__unused NSException *e) {}
         }
         NSString *viewClassName = NSStringFromClass([view class]);
-        if ([viewClassName containsString:@"ImageGrid"] ||
-            [viewClassName containsString:@"TemplateGrid"] ||
-            [viewClassName containsString:@"TemplateVideo"] ||
-            [viewClassName containsString:@"NodeVideo"]) {
+        if (!view.hidden && view.alpha > 0.1 && view.bounds.size.height > 10 &&
+            ([viewClassName containsString:@"ImageGrid"] ||
+             [viewClassName containsString:@"TemplateGrid"] ||
+             [viewClassName containsString:@"TemplateVideo"] ||
+             [viewClassName containsString:@"NodeVideo"])) {
             hasMediaView = YES;
+        }
+        if ([viewClassName containsString:@"RichText"]) {
+            @try {
+                id t = [view valueForKey:@"text"];
+                if ([t isKindOfClass:[NSString class]] &&
+                    ((NSString *)t).length >= 2 && ((NSString *)t).length < 500) {
+                    [labelCandidates addObject:t];
+                }
+            } @catch (__unused NSException *e) {}
         }
         if (!viewImage && view.layer.contents &&
             ([viewClassName containsString:@"Image"] ||
@@ -985,7 +994,15 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         if (viewImage && viewImage.size.width >= 80 && viewImage.size.height >= 80 &&
             view.bounds.size.width >= 60 && fallbackImages.count < 9 &&
             ![fallbackImages containsObject:viewImage]) {
-            [fallbackImages addObject:viewImage];
+            BOOL duplicate = NO;
+            for (UIImage *existing in fallbackImages) {
+                if (CGSizeEqualToSize(existing.size, viewImage.size) &&
+                    UIImageJPEGRepresentation(existing, 0.5).length ==
+                    UIImageJPEGRepresentation(viewImage, 0.5).length) {
+                    duplicate = YES; break;
+                }
+            }
+            if (!duplicate) [fallbackImages addObject:viewImage];
         }
         if ([viewClassName containsString:@"ImageGrid"]) {
             for (UIView *sub in view.subviews) {

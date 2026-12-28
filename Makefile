@@ -20,10 +20,10 @@ all: build/libYSForward.dylib
 
 build/%.o: src/%.m
 	@mkdir -p build
-	$(CC) $(CFLAGS) -c $< -o $@ 2>build/err.log || (cat build/err.log; grep -m 5 'error:' build/err.log | while IFS= read -r line; do echo "::error::$$line"; done; exit 1)
+	$(CC) $(CFLAGS) -c $< -o $@ 2>build/err.log || (cat build/err.log; grep -m 5 -E 'error|Undefined|ld:' build/err.log | while IFS= read -r line; do echo "::error::$$line"; done; exit 1)
 
 build/libYSForward.dylib: $(OBJECTS)
-	$(CC) $(LDFLAGS) $(OBJECTS) -o $@
+	$(CC) $(LDFLAGS) $(OBJECTS) -o $@ 2>build/err.log || (cat build/err.log; grep -m 5 -E 'error|Undefined|ld:' build/err.log | while IFS= read -r line; do echo "::error::$$line"; done; exit 1)
 	@echo "已生成 $@"
 
 clean:

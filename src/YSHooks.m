@@ -119,6 +119,7 @@ static UITableView *YSFindTableView(UIView *view) {
 
 // 点「··」菜单里的「转发」：菜单注入时已绑好 cell，绑不到就按菜单位置反查行
 - (void)ys_forwardFromOperateMenu:(UIButton *)sender {
+    YSLogSync(@"forward tap");
     if (!YSPreferences.enabled) return;
     UITableViewCell *cell = objc_getAssociatedObject(sender, kYSMenuCellKey);
     UIView *menu = objc_getAssociatedObject(sender, kYSMenuViewKey);
@@ -159,8 +160,17 @@ static UITableView *YSFindTableView(UIView *view) {
         if (menu.superview) [menu removeFromSuperview];
     }
     UIViewController *presenter = YSLastTimelineVC;
+    YSLogSync(@"forward cell=%@ presenter=%@",
+              cell ? NSStringFromClass([cell class]) : @"(nil)",
+              presenter ? NSStringFromClass([presenter class]) : @"(nil)");
     if (!cell || !presenter) return;
-    YSMoment *moment = [YSForwardManager momentFromCell:cell];
+    YSMoment *moment = nil;
+    @try {
+        moment = [YSForwardManager momentFromCell:cell];
+    } @catch (NSException *e) {
+        YSLogSync(@"extract exception %@ %@", e.name, e.reason);
+    }
+    YSLogSync(@"forward moment=%@", moment ? @"ok" : @"(nil)");
     if (!moment) {
         UIAlertController *alert =
             [UIAlertController alertControllerWithTitle:@"没提取到这条动态"
@@ -263,7 +273,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.3.4", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.3.5", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -356,8 +366,8 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
     button.titleLabel.font = [UIFont systemFontOfSize:15];
     [button addTarget:button action:@selector(ys_forwardFromOperateMenu:)
      forControlEvents:UIControlEventTouchUpInside];
-    objc_setAssociatedObject(button, kYSMenuCellKey, cell, OBJC_ASSOCIATION_ASSIGN);
-    objc_setAssociatedObject(button, kYSMenuViewKey, candidate, OBJC_ASSOCIATION_ASSIGN);
+    objc_setAssociatedObject(button, kYSMenuCellKey, cell, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(button, kYSMenuViewKey, candidate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [candidate addSubview:button];
 
     // 微信菜单有展开动画，动画期间多次把「转发」钉回右端，避免和「评论」重叠

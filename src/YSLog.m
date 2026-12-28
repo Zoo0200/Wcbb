@@ -15,6 +15,33 @@ void YSClearLog(void) {
     [[NSFileManager defaultManager] removeItemAtPath:YSLogFilePath() error:nil];
 }
 
+static void YSWriteLogLine(NSString *message) {
+    NSString *path = YSLogFilePath();
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.dateFormat = @"MM-dd HH:mm:ss";
+    NSString *line = [NSString stringWithFormat:@"%@ %@\n",
+                      [formatter stringFromDate:[NSDate date]], message];
+    NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!handle) {
+        [data writeToFile:path atomically:YES];
+        return;
+    }
+    [handle seekToEndOfFile];
+    [handle writeData:data];
+    [handle synchronizeFile];
+    [handle closeFile];
+}
+
+void YSLogSync(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    NSLog(@"[YSForward] %@", message);
+    YSWriteLogLine(message);
+}
+
 void YSLog(NSString *format, ...) {
     va_list args;
     va_start(args, format);

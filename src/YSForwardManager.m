@@ -1310,7 +1310,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         @try {
             id contentObj = [moment.dataItem valueForKey:@"contentObj"];
             NSString *nativeDesc = [moment.dataItem valueForKey:@"contentDesc"];
-            if ([nativeDesc isKindOfClass:[NSString class]] && nativeDesc.length > 0) {
+            if ([nativeDesc isKindOfClass:[NSString class]]) {
                 moment.text = nativeDesc;
             }
             moment.locationInfo = [moment.dataItem valueForKey:@"locationInfo"];
@@ -1329,6 +1329,12 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                     ? ((NSArray *)wraps).firstObject : nil;
                 if (firstWrap) {
                     YSLogClassInfo([firstWrap class], @"mediaWrap");
+                    @try {
+                        id mediaItem = [firstWrap valueForKey:@"mediaItem"];
+                        if (mediaItem) {
+                            YSLogClassInfo([mediaItem class], @"mediaItem");
+                        }
+                    } @catch (__unused NSException *e) {}
                 }
             }
         } @catch (NSException *e) {

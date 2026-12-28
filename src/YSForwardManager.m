@@ -947,9 +947,8 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                         [classNames componentsJoinedByString:@","]];
     YSLog(@"%@", YSLastDiagnostic);
     YSLog(@"extract text=%@ imageURLs=%@ videoURL=%@ location=%@",
-          [moment.text substringToIndex:MIN(moment.text.length, 60)],
-          moment.imageURLs, moment.videoURL ?: @"(none)",
-          moment.locationName ?: @"(none)");
+          [bestText substringToIndex:MIN(bestText.length, 60)],
+          images, videoURL ?: @"(none)", parsedLocation ?: @"(none)");
 
     if (bestText.length == 0 && images.count == 0 && !videoURL && fallbackImages.count == 0) {
         return nil;

@@ -1300,6 +1300,20 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         id facade = nil;
         @try { facade = [presenter valueForKey:@"facade"]; }
         @catch (__unused NSException *e) {}
+        if (!facade) {
+            Class facadeClass = NSClassFromString(@"WCFacade");
+            YSLogClassInfo(facadeClass, @"facadeClass");
+            for (NSString *selName in @[@"sharedInstance", @"sharedFacade",
+                                        @"defaultFacade", @"instance"]) {
+                SEL sel = NSSelectorFromString(selName);
+                if ([facadeClass respondsToSelector:sel]) {
+                    @try {
+                        facade = ((id (*)(id, SEL))objc_msgSend)(facadeClass, sel);
+                    } @catch (__unused NSException *e) {}
+                    if (facade) break;
+                }
+            }
+        }
         YSLog(@"native present check image=%d video=%d facade=%@ fImage=%d fVideo=%d",
               [presenter respondsToSelector:imageSel],
               [presenter respondsToSelector:videoSel],

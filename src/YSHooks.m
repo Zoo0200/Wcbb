@@ -274,7 +274,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"暴暴助手", @"2.4.1", [YSSettingsViewController class]);
+        @"暴暴助手", @"2.5.0", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -626,8 +626,9 @@ static void YSOperateShow(id self, SEL _cmd, id item, CGPoint point) {
     forwardBtn.frame = CGRectMake(CGRectGetMaxX(commentBtn.frame),
                                   commentBtn.frame.origin.y, forwardW, btnH);
     forwardBtn.autoresizingMask = UIViewAutoresizingNone;
+    // 按钮是菜单子视图，关联对象不能再强引用菜单（循环引用）
     objc_setAssociatedObject(forwardBtn, kYSMenuViewKey, menu,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                             OBJC_ASSOCIATION_ASSIGN);
     UIView *divider = [btnParent viewWithTag:9911];
     if (!divider) {
         divider = [[UIView alloc] initWithFrame:CGRectZero];
@@ -737,7 +738,7 @@ static void YSViewDidAppear(id self, SEL _cmd, BOOL animated) {
             // 诊断提示：注入成功且被主程序加载，打开微信就会弹一次。
             // 没弹 = dylib 没被加载（注入方式问题）；弹了但朋友圈没反应 = 类名适配问题。
             NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-            if (!YSLoadAlertShown && vc.view.window &&
+            if (!YSLoadAlertShown && vc.view.window && !vc.presentedViewController &&
                 ![defaults boolForKey:@"YSForward.loadAlertShown"]) {
                 YSLoadAlertShown = YES;
                 [defaults setBool:YES forKey:@"YSForward.loadAlertShown"];
@@ -781,12 +782,24 @@ static void YSForwardInit(void) {
                 });
         }
         Class sightCls = NSClassFromString(@"SightDraft");
+        SEL validSel = NSSelectorFromString(@"isSightResourceValid");
         Method validM = sightCls
-            ? class_getInstanceMethod(sightCls,
-                  NSSelectorFromString(@"isSightResourceValid")) : NULL;
+            ? class_getInstanceMethod(sightCls, validSel) : NULL;
         if (validM) {
-            method_setImplementation(validM, (IMP)YSSightValid);
-            YSLog(@"isSightResourceValid swizzled");
+            // 只改 SightDraft 自身方法；继承来的先给子类加方法，防污染父类
+            BOOL own = NO;
+            unsigned int mcount = 0;
+            Method *methods = class_copyMethodList(sightCls, &mcount);
+            for (unsigned int i = 0; i < mcount; i++)
+                if (method_getName(methods[i]) == validSel) own = YES;
+            free(methods);
+            if (own) {
+                method_setImplementation(validM, (IMP)YSSightValid);
+            } else {
+                class_addMethod(sightCls, validSel, (IMP)YSSightValid,
+                                method_getTypeEncoding(validM));
+            }
+            YSLog(@"isSightResourceValid swizzled own=%d", own);
         }
         Class cls = [UIViewController class];
         Method method = class_getInstanceMethod(cls, @selector(viewDidAppear:));

@@ -12,10 +12,15 @@ NSString *YSLogFilePath(void) {
 }
 
 void YSClearLog(void) {
-    [[NSFileManager defaultManager] removeItemAtPath:YSLogFilePath() error:nil];
+    @synchronized ([NSString class]) {
+        [[NSFileManager defaultManager] removeItemAtPath:YSLogFilePath()
+                                                   error:nil];
+    }
 }
 
 static void YSWriteLogLine(NSString *message) {
+    // 下载回调/新消息钩子可能在后台线程写日志，加锁防交错损坏
+    @synchronized ([NSString class]) {
     NSString *path = YSLogFilePath();
     NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
     formatter.dateFormat = @"MM-dd HH:mm:ss";
@@ -27,10 +32,15 @@ static void YSWriteLogLine(NSString *message) {
         [data writeToFile:path atomically:YES];
         return;
     }
-    [handle seekToEndOfFile];
+    unsigned long long end = [handle seekToEndOfFile];
+    if (end > 5 * 1024 * 1024) { // 防日志无限增长占空间
+        [handle truncateFileAtOffset:0];
+        [handle seekToFileOffset:0];
+    }
     [handle writeData:data];
     [handle synchronizeFile];
     [handle closeFile];
+    }
 }
 
 void YSLogSync(NSString *format, ...) {

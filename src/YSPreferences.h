@@ -15,12 +15,7 @@
 @property (class, nonatomic, assign) BOOL voiceForward;
 /// 群聊退群监控（默认关）
 @property (class, nonatomic, assign) BOOL quitMonitor;
-/// 红包与收款记录（默认关，只记录不自动抢/收款）
+/// 旧版红包记录开关（功能已去除，仅保留键兼容）
 @property (class, nonatomic, assign) BOOL paymentRecord;
-
-/// 全部配置导出为字典（备份用）
-+ (NSDictionary *)exportDictionary;
-/// 从字典还原配置，返回成功写入的键数
-+ (NSInteger)importDictionary:(NSDictionary *)dict;
 
 @end

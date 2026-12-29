@@ -51,45 +51,5 @@ static NSString *const kPaymentRecordKey = @"YSForward.paymentRecord";
     [[NSUserDefaults standardUserDefaults] setBool:v forKey:kPaymentRecordKey];
 }
 
-+ (NSDictionary<NSString *, NSString *> *)keyMap {
-    return @{
-        @"enabled" : kEnabledKey,
-        @"includeLocation" : kIncludeLocationKey,
-        @"antiRevoke" : kAntiRevokeKey,
-        @"repeatMenu" : kRepeatMenuKey,
-        @"voiceForward" : kVoiceForwardKey,
-        @"quitMonitor" : kQuitMonitorKey,
-        @"paymentRecord" : kPaymentRecordKey,
-    };
-}
-
-+ (NSDictionary *)exportDictionary {
-    return @{
-        @"app" : @"YSForward",
-        @"version" : @1,
-        @"enabled" : @(self.enabled),
-        @"includeLocation" : @(self.includeLocation),
-        @"antiRevoke" : @(self.antiRevoke),
-        @"repeatMenu" : @(self.repeatMenu),
-        @"voiceForward" : @(self.voiceForward),
-        @"quitMonitor" : @(self.quitMonitor),
-        @"paymentRecord" : @(self.paymentRecord),
-    };
-}
-
-+ (NSInteger)importDictionary:(NSDictionary *)dict {
-    if (![dict isKindOfClass:[NSDictionary class]]) return 0;
-    NSInteger count = 0;
-    NSDictionary *map = [self keyMap];
-    for (NSString *name in map) {
-        id value = dict[name];
-        if ([value isKindOfClass:[NSNumber class]]) {
-            [[NSUserDefaults standardUserDefaults] setBool:[value boolValue]
-                                                    forKey:map[name]];
-            count++;
-        }
-    }
-    return count;
-}
 
 @end

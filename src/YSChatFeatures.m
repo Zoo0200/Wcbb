@@ -44,14 +44,18 @@ static void YSAddRecord(NSString *type, NSString *title, NSString *detail) {
 }
 
 NSArray<NSDictionary *> *YSRecordsForType(NSString *type) {
-    NSArray *list = YSLoadRecords()[type];
-    return [list isKindOfClass:[NSArray class]] ? list : @[];
+    @synchronized ([NSString class]) {
+        NSArray *list = YSLoadRecords()[type];
+        return [list isKindOfClass:[NSArray class]] ? list : @[];
+    }
 }
 
 void YSClearRecordsForType(NSString *type) {
-    NSMutableDictionary *all = YSLoadRecords();
-    [all removeObjectForKey:type];
-    [all writeToFile:YSRecordsPath() atomically:YES];
+    @synchronized ([NSString class]) {
+        NSMutableDictionary *all = YSLoadRecords();
+        [all removeObjectForKey:type];
+        [all writeToFile:YSRecordsPath() atomically:YES];
+    }
 }
 
 #pragma mark - Toast
@@ -149,34 +153,6 @@ static NSString *YSDescribeWrap(id wrap) {
     return [NSString stringWithFormat:@"%@ 发来一条消息（类型 %ld）", from, (long)type];
 }
 
-#pragma mark - 红包/收款识别（只记录）
-
-static void YSCheckPayment(id wrap) {
-    if (!YSPreferences.paymentRecord) return;
-    NSString *content = YSSafeString(wrap, @"m_nsContent") ?: @"";
-    NSInteger type = YSSafeInt(wrap, @"m_uiMessageType");
-    NSString *kind = nil;
-    if ([content containsString:@"hongbao"] ||
-        [content containsString:@"<wcpayinfo"] ||
-        [content containsString:@"sendertitle"]) {
-        kind = @"红包";
-    }
-    if ([content containsString:@"<transferid>"] ||
-        [content containsString:@"paysubtype"]) {
-        kind = @"转账/收款";
-    }
-    if (!kind && type == 49 &&
-        (YSSafeValue(wrap, @"m_oWCPayInfoItem") ||
-         YSSafeString(wrap, @"m_nsTransferID").length)) {
-        kind = @"红包/收款";
-    }
-    if (!kind) return;
-    NSString *from = YSSafeString(wrap, @"m_nsFromUsr") ?: @"";
-    YSAddRecord(@"payment", [NSString stringWithFormat:@"%@ · %@", kind, from],
-                YSTruncate(content, 120));
-    YSLog(@"payment recorded kind=%@ from=%@", kind, from);
-}
-
 #pragma mark - Hook 基础设施
 
 typedef void (*YSVoidIMP)(id, SEL, id);
@@ -191,7 +167,8 @@ static YSIdIMP YSOrigMenuItemsBase = NULL;
 static YSIdIMP YSOrigMenuItemsText = NULL;
 static YSIdIMP YSOrigMenuItemsVoice = NULL;
 
-static BOOL YSHook(Class cls, NSString *selName, IMP replacement, IMP *original) {
+static BOOL YSHook(Class cls, NSString *selName, IMP replacement, IMP *original,
+                   NSUInteger argCount) {
     if (!cls) {
         YSLog(@"chat hook skip, class nil for %@", selName);
         return NO;
@@ -212,6 +189,24 @@ static BOOL YSHook(Class cls, NSString *selName, IMP replacement, IMP *original)
         YSLog(@"chat hook skip, %@ has no %@", NSStringFromClass(cls), selName);
         return NO;
     }
+    // 签名校验：参数个数/类型与替换 IMP 不符就不 hook，防版本差异崩溃
+    NSMethodSignature *sig = [cls instanceMethodSignatureForSelector:sel];
+    if (!sig || sig.numberOfArguments != argCount + 2 ||
+        !strchr("v@", sig.methodReturnType[0])) {
+        YSLog(@"chat hook skip signature %@ %@ args=%lu want=%lu",
+              NSStringFromClass(cls), selName,
+              (unsigned long)(sig ? sig.numberOfArguments : 0),
+              (unsigned long)(argCount + 2));
+        return NO;
+    }
+    for (NSUInteger i = 2; i < sig.numberOfArguments; i++) {
+        char t = [sig getArgumentTypeAtIndex:i][0];
+        if (t != '@' && t != 'B' && t != 'c') {
+            YSLog(@"chat hook skip argtype %@ %@ idx=%lu type=%c",
+                  NSStringFromClass(cls), selName, (unsigned long)i, t);
+            return NO;
+        }
+    }
     if (original) *original = method_getImplementation(method);
     method_setImplementation(method, replacement);
     YSLog(@"chat hook ok %@ %@", NSStringFromClass(cls), selName);
@@ -225,7 +220,7 @@ static id YSNewMessage(unsigned int type);
 static BOOL YSPerform(id target, NSString *name, NSArray *args);
 static __weak id YSMessageManager;
 
-#pragma mark - 新消息（缓存 + 红包记录）
+#pragma mark - 新消息（缓存）
 
 static BOOL YSProtectRevoke(id arg, id fallbackManager);
 static void YSObserveGroupMessage(id wrap);
@@ -243,7 +238,6 @@ static void YSAddMsg(id self, SEL _cmd, id arg1, id arg2) {
                 return;
             }
             YSCacheWrap(wrap);
-            YSCheckPayment(wrap);
             YSObserveGroupMessage(wrap);
         }
     } @catch (__unused NSException *e) {}
@@ -1247,6 +1241,7 @@ static id YSActiveVoiceFlow = nil;
             if (!host.viewIfLoaded.window ||
                 host.presentedViewController) {
                 YSLog(@"voice confirm skipped presenter unavailable");
+                if (YSActiveVoiceFlow == flow) YSActiveVoiceFlow = nil;
                 return;
             }
             // host used below
@@ -1256,11 +1251,15 @@ static id YSActiveVoiceFlow = nil;
                     @"将这条语音发送给「%@」？", name]
                 preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"取消"
-                style:UIAlertActionStyleCancel handler:nil]];
+                style:UIAlertActionStyleCancel
+                handler:^(__unused UIAlertAction *a) {
+                    if (YSActiveVoiceFlow == flow) YSActiveVoiceFlow = nil;
+                }]];
             [alert addAction:[UIAlertAction actionWithTitle:@"发送"
                 style:UIAlertActionStyleDefault
                 handler:^(__unused UIAlertAction *action) {
                     BOOL ok = YSSubmitVoice(flow.voice, flow.account, session);
+                    if (YSActiveVoiceFlow == flow) YSActiveVoiceFlow = nil;
                     YSLog(@"voice submit ok=%d session=%@", ok, session);
                     YSShowToast(ok ? @"语音已转发"
                                    : @"语音转发失败（已记日志）");
@@ -1280,6 +1279,7 @@ static id YSActiveVoiceFlow = nil;
 }
 - (void)OnSelectSessionCancel:(UIViewController *)picker {
     self.finished = YES;
+    if (YSActiveVoiceFlow == self) YSActiveVoiceFlow = nil;
     YSLog(@"voice picker cancelled");
     if (picker.navigationController.presentingViewController &&
         !picker.navigationController.isBeingDismissed)
@@ -1555,32 +1555,32 @@ void YSInstallChatFeatures(void) {
     // 类可能延迟加载：可重复调用，已装的跳过，未装的重试
     if (!YSOrigAddMsg)
         YSHook(NSClassFromString(@"CMessageMgr"), @"AsyncOnAddMsg:MsgWrap:",
-               (IMP)YSAddMsg, (IMP *)&YSOrigAddMsg);
+               (IMP)YSAddMsg, (IMP *)&YSOrigAddMsg, 2);
     if (!YSOrigRevokeMgr)
         YSHook(NSClassFromString(@"MessageRevokeMgr"), @"onRevokeMsg:",
-               (IMP)YSRevokeMgr, (IMP *)&YSOrigRevokeMgr);
+               (IMP)YSRevokeMgr, (IMP *)&YSOrigRevokeMgr, 1);
     if (!YSOrigRevokeLegacy)
         YSHook(NSClassFromString(@"CMessageMgr"), @"onRevokeMsg:",
-               (IMP)YSRevokeLegacy, (IMP *)&YSOrigRevokeLegacy);
+               (IMP)YSRevokeLegacy, (IMP *)&YSOrigRevokeLegacy, 1);
     if (!YSOrigSetMemList)
         YSHook(NSClassFromString(@"CContact"), @"setM_nsChatRoomMemList:",
-               (IMP)YSSetMemList, (IMP *)&YSOrigSetMemList);
+               (IMP)YSSetMemList, (IMP *)&YSOrigSetMemList, 1);
     if (!YSOrigGroupMgrSet)
         YSHook(NSClassFromString(@"CGroupMgr"),
                @"setContact:chatRoomMemList:isNotify:",
-               (IMP)YSGroupMgrSet, (IMP *)&YSOrigGroupMgrSet);
+               (IMP)YSGroupMgrSet, (IMP *)&YSOrigGroupMgrSet, 3);
     if (!YSOrigMenuItemsBase)
         YSHook(NSClassFromString(@"BaseMessageCellView"), @"operationMenuItems",
-               (IMP)YSMenuItemsBase, (IMP *)&YSOrigMenuItemsBase);
+               (IMP)YSMenuItemsBase, (IMP *)&YSOrigMenuItemsBase, 0);
     if (!YSOrigMenuItemsText)
         YSHook(NSClassFromString(@"TextMessageCellView"), @"operationMenuItems",
-               (IMP)YSMenuItemsText, (IMP *)&YSOrigMenuItemsText);
+               (IMP)YSMenuItemsText, (IMP *)&YSOrigMenuItemsText, 0);
     if (!YSOrigMenuItemsVoice)
         YSHook(NSClassFromString(@"VoiceMessageCellView"), @"operationMenuItems",
-               (IMP)YSMenuItemsVoice, (IMP *)&YSOrigMenuItemsVoice);
+               (IMP)YSMenuItemsVoice, (IMP *)&YSOrigMenuItemsVoice, 0);
     if (!YSOrigShowMenu)
         YSHook(NSClassFromString(@"MMRichTextCoverView"), @"showMenuWithItems:",
-               (IMP)YSShowMenu, (IMP *)&YSOrigShowMenu);
+               (IMP)YSShowMenu, (IMP *)&YSOrigShowMenu, 1);
     YSLog(@"chat hooks add=%d revoke=%d legacy=%d mem=%d groupMgr=%d menuBase=%d menuText=%d menuVoice=%d",
           YSOrigAddMsg != NULL, YSOrigRevokeMgr != NULL,
           YSOrigRevokeLegacy != NULL, YSOrigSetMemList != NULL,

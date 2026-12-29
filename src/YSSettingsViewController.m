@@ -2,7 +2,6 @@
 #import "YSPreferences.h"
 #import "YSLog.h"
 #import "YSChatFeatures.h"
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 // 设置页：普通 Grouped 样式（液态玻璃下 inset-grouped 曾崩、
 // viewDidLayoutSubviews 改 inset 曾卡死，均不用），顶部渐变卡片头，
@@ -58,6 +57,10 @@
         cell.textLabel.textColor = UIColor.secondaryLabelColor;
         return cell;
     }
+    if (indexPath.row < 0 || indexPath.row >= (NSInteger)records.count) {
+        cell.textLabel.text = @"暂无记录";
+        return cell;
+    }
     NSDictionary *record = records[indexPath.row];
     cell.textLabel.text = record[@"title"];
     cell.textLabel.numberOfLines = 0;
@@ -73,9 +76,6 @@
 @end
 
 #pragma mark - 设置页
-
-@interface YSSettingsViewController () <UIDocumentPickerDelegate>
-@end
 
 @implementation YSSettingsViewController
 
@@ -157,7 +157,9 @@
 
 - (NSString *)tableView:(UITableView *)tableView
     titleForHeaderInSection:(NSInteger)section {
-    return @[@"朋友圈转发", @"聊天功能", @"记录管理", @"运行日志"][section];
+    NSArray *headers = @[@"朋友圈转发", @"聊天功能", @"记录管理", @"运行日志"];
+    return section >= 0 && section < (NSInteger)headers.count
+        ? headers[section] : nil;
 }
 
 - (NSString *)tableView:(UITableView *)tableView
@@ -343,21 +345,6 @@
     }
 }
 
-- (void)documentPicker:(UIDocumentPickerViewController *)controller
-    didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
-    NSURL *url = urls.firstObject;
-    if (!url) return;
-    NSData *data = [NSData dataWithContentsOfURL:url];
-    id json = data ? [NSJSONSerialization JSONObjectWithData:data
-                                                      options:0 error:nil] : nil;
-    NSInteger count = [YSPreferences importDictionary:json];
-    [self.tableView reloadData];
-    [self showAlert:count > 0 ? @"还原成功" : @"还原失败"
-            message:count > 0
-                ? [NSString stringWithFormat:@"已恢复 %ld 项开关配置", (long)count]
-                : @"文件不是有效的暴暴助手备份"];
-}
-
 #pragma mark - 开关
 
 - (void)enabledChanged:(UISwitch *)sender { YSPreferences.enabled = sender.on; }
@@ -369,6 +356,5 @@
 - (void)repeatChanged:(UISwitch *)sender { YSPreferences.repeatMenu = sender.on; }
 - (void)voiceChanged:(UISwitch *)sender { YSPreferences.voiceForward = sender.on; }
 - (void)quitChanged:(UISwitch *)sender { YSPreferences.quitMonitor = sender.on; }
-- (void)paymentChanged:(UISwitch *)sender { YSPreferences.paymentRecord = sender.on; }
 
 @end

@@ -327,6 +327,13 @@ static YSForwardComposeViewController *YSActiveTextForward = nil;
     NSUInteger _nativePollCount;
     unsigned long long _nativeLastSize;
     NSUInteger _nativeStableCount;
+    // 进度平滑：目标值由下载/缓存回调推进，显示值由定时器逼近+缓慢爬升，
+    // 避免缓存命中瞬间跳满、并发下载完成前长时间停在 0%。
+    double _progressTarget;
+    double _progressShown;
+    NSTimer *_progressTimer;
+    BOOL _progressDeferredFinish;
+    NSArray<NSString *> *_pendingFinishFiles;
 }
 
 - (void)viewDidLoad {
@@ -468,34 +475,6 @@ static YSForwardComposeViewController *YSActiveTextForward = nil;
 
 /// 下载完成后直接进微信原生「分享到朋友圈」页，文案/媒体/定位都填好
 
-static void YSLogClassInfo(Class cls, NSString *tag) {
-    if (!cls) return;
-    NSDictionary *types = YSPropertyTypes(cls);
-    NSMutableString *line = [NSMutableString stringWithFormat:@"%@ %@ props:",
-                             tag, NSStringFromClass(cls)];
-    for (NSString *prop in [types.allKeys sortedArrayUsingSelector:
-                            @selector(compare:)]) {
-        [line appendFormat:@" %@:%@", prop, types[prop]];
-    }
-    YSLog(@"%@", line);
-    unsigned int count = 0;
-    Method *methods = class_copyMethodList(cls, &count);
-    NSMutableString *mline = [NSMutableString stringWithFormat:@"%@ %@ methods:",
-                              tag, NSStringFromClass(cls)];
-    for (unsigned int i = 0; i < count; i++) {
-        NSString *name = NSStringFromSelector(method_getName(methods[i]));
-        NSString *lower = name.lowercaseString;
-        if ([lower containsString:@"media"] || [lower containsString:@"image"] ||
-            [lower containsString:@"dataitem"] || [lower containsString:@"sight"] ||
-            [lower containsString:@"poi"] || [lower containsString:@"location"] ||
-            [lower containsString:@"asset"] || [lower containsString:@"photo"]) {
-            [mline appendFormat:@" %@", name];
-        }
-    }
-    free(methods);
-    YSLog(@"%@", mline);
-}
-
 - (BOOL)openNativeComposeWithFiles:(NSArray<NSString *> *)files {
     NSString *text = [self finalText];
     NSString *locationName = ([self locationOn] &&
@@ -540,6 +519,20 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
         if (videoPath) {
             NSString *docs = NSSearchPathForDirectoriesInDomains(
                 NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+            // 清理一天前的旧视频副本，防 Documents 无限堆积
+            NSFileManager *fm = NSFileManager.defaultManager;
+            for (NSString *name in [fm contentsOfDirectoryAtPath:docs
+                                                           error:nil]) {
+                if (![name hasPrefix:@"ys_video_"]) continue;
+                NSString *oldPath = [docs stringByAppendingPathComponent:name];
+                NSDate *modified = [fm attributesOfItemAtPath:oldPath
+                                                        error:nil]
+                    [NSFileModificationDate];
+                if (modified &&
+                    [modified timeIntervalSinceNow] < -24 * 3600) {
+                    [fm removeItemAtPath:oldPath error:nil];
+                }
+            }
             NSString *stable = [docs stringByAppendingPathComponent:
                 [NSString stringWithFormat:@"ys_video_%@.mp4",
                     NSUUID.UUID.UUIDString]];
@@ -1055,16 +1048,26 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     forHTTPHeaderField:@"User-Agent"];
                 dispatch_semaphore_t sema = dispatch_semaphore_create(0);
                 __block NSData *resultData = nil;
+                __block BOOL abandoned = NO;
+                NSObject *resultLock = [[NSObject alloc] init];
                 NSURLSessionDataTask *task = [session
                     dataTaskWithRequest:request
                       completionHandler:^(NSData *data, NSURLResponse *response,
                                           NSError *error) {
-                          if (!error && data.length > 0) resultData = data;
+                          @synchronized (resultLock) {
+                              if (!abandoned && !error && data.length > 0)
+                                  resultData = data;
+                          }
                           dispatch_semaphore_signal(sema);
                       }];
                 [task resume];
-                dispatch_semaphore_wait(sema, dispatch_time(
+                long waitResult = dispatch_semaphore_wait(sema, dispatch_time(
                     DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC)));
+                if (waitResult != 0) {
+                    // 超时后取消任务，迟到回调不再写 resultData（防竞态）
+                    @synchronized (resultLock) { abandoned = YES; }
+                    [task cancel];
+                }
                 if (resultData.length > 0) {
                     NSString *ext = base.pathExtension.lowercaseString;
                     if (![@[@"jpg", @"jpeg", @"png", @"gif", @"webp"]
@@ -1081,6 +1084,7 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (!strongSelf) return;
             dispatch_async(dispatch_get_main_queue(), ^{
+                if (strongSelf->_finished) return;
                 if (saved) strongSelf->_concurrentSlots[@(idx)] = saved;
                 strongSelf->_concurrentDone++;
                 [strongSelf updateProgress:strongSelf->_concurrentTotal > 0
@@ -1254,7 +1258,7 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
         _session = [NSURLSession sessionWithConfiguration:
                         [NSURLSessionConfiguration defaultSessionConfiguration]
                                                  delegate:self
-                                            delegateQueue:nil];
+                                            delegateQueue:[NSOperationQueue mainQueue]];
         [self startNextDownload];
         return;
     }
@@ -1273,6 +1277,8 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
             NSMakeRange(0, self.moment.mediaCount)];
     }
     // 先下载媒体（带进度），下完直接进微信原生发表页，不存相册
+    YSLog(@"forward progress start direct=%d", self.directMode);
+    [self updateProgress:0.02];
     [_spinner startAnimating];
     self.navigationItem.rightBarButtonItem.enabled = NO;
 
@@ -1333,19 +1339,58 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
     _session = [NSURLSession sessionWithConfiguration:
                     [NSURLSessionConfiguration defaultSessionConfiguration]
                                              delegate:self
-                                        delegateQueue:nil];
+                                        delegateQueue:[NSOperationQueue mainQueue]];
     [self updateProgress:0];
     [self startNextDownload];
+}
+
+- (void)renderProgress {
+    _progressLabel.hidden = NO;
+    _progressBar.progress = (float)_progressShown;
+    _progressLabel.text = [NSString stringWithFormat:@"%d%%",
+                           (int)lround(_progressShown * 100)];
+}
+
+- (void)progressTick {
+    if (_progressShown < _progressTarget) {
+        double step = _progressTarget >= 1.0
+            ? MAX(0.05, (1.0 - _progressShown) * 0.35)
+            : MAX(0.008, (_progressTarget - _progressShown) * 0.3);
+        _progressShown = MIN(_progressTarget, _progressShown + step);
+    } else if (_progressTarget < 1.0 && !_finished) {
+        // 等待下载期间缓慢爬升（上限 92%），进度条不长时间停住
+        double cap = MIN(0.92, _progressTarget + 0.18);
+        if (_progressShown < cap) {
+            _progressShown = MIN(cap, _progressShown +
+                                 MAX(0.0015, (cap - _progressShown) * 0.02));
+        }
+    }
+    [self renderProgress];
+    if (_progressShown >= 1.0) {
+        [_progressTimer invalidate];
+        _progressTimer = nil;
+    }
+}
+
+- (void)startProgressTimer {
+    if (_progressTimer) return;
+    _progressTimer = [NSTimer timerWithTimeInterval:0.04
+                                             target:self
+                                           selector:@selector(progressTick)
+                                           userInfo:nil
+                                            repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:_progressTimer
+                              forMode:NSRunLoopCommonModes];
 }
 
 - (void)updateProgress:(double)fraction {
     if (fraction < 0) fraction = 0;
     if (fraction > 1) fraction = 1;
     dispatch_async(dispatch_get_main_queue(), ^{
-        self->_progressLabel.hidden = NO;
-        self->_progressBar.progress = fraction;
-        self->_progressLabel.text = [NSString stringWithFormat:@"%d%%",
-                                     (int)lround(fraction * 100)];
+        // 只进不退，避免变体重试/轮询让进度倒退
+        self->_progressTarget = MAX(self->_progressTarget, fraction);
+        [self startProgressTimer];
+        [self progressTick];
     });
 }
 
@@ -1382,9 +1427,11 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
       didWriteData:(int64_t)bytesWritten
  totalBytesWritten:(int64_t)totalBytesWritten
 totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
+    // 服务器不给总长（chunked）时按已下字节估算，避免进度停在 0
     double fileFraction = totalBytesExpectedToWrite > 0
         ? (double)totalBytesWritten / (double)totalBytesExpectedToWrite
-        : 0;
+        : MIN(0.9, (double)totalBytesWritten /
+                       ((double)totalBytesWritten + 300000.0));
     double overall = _downloadURLs.count > 0
         ? ((double)_downloadIndex + fileFraction) / (double)_downloadURLs.count
         : fileFraction;
@@ -1448,8 +1495,39 @@ didCompleteWithError:(NSError *)error {
 }
 
 - (void)finishWithFiles:(NSArray<NSString *> *)files {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self finishWithFiles:files];
+        });
+        return;
+    }
     if (_finished) return;
+    // 缓存命中时进度还没走完就进发表页，用户看不到进度走动：
+    // 先快速走满到 100%，短暂延迟再真正打开发表页。
+    if (self.directMode && !_progressDeferredFinish &&
+        _progressShown < 0.99) {
+        _progressDeferredFinish = YES;
+        _pendingFinishFiles = files;
+        [self updateProgress:1.0];
+        YSLog(@"forward progress finish deferred shown=%.2f",
+              _progressShown);
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                     (int64_t)(0.32 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf || strongSelf->_finished) return;
+            strongSelf->_progressShown = 1.0;
+            [strongSelf renderProgress];
+            [strongSelf finishWithFiles:strongSelf->_pendingFinishFiles];
+        });
+        return;
+    }
     _finished = YES;
+    [_progressTimer invalidate];
+    _progressTimer = nil;
+    YSLog(@"forward progress finish shown=%.2f files=%lu",
+          _progressShown, (unsigned long)files.count);
     [_spinner stopAnimating];
     NSArray<UIImage *> *fallback = self.moment.fallbackImages;
     if (self.moment.mediaCount > 0 &&
@@ -1482,7 +1560,7 @@ didCompleteWithError:(NSError *)error {
     if (files.count == 0) {
         UIAlertController *alert =
             [UIAlertController alertControllerWithTitle:@"媒体下载失败"
-                                                message:@"文案已复制，但媒体没下载下来，换一条动态再试试。"
+                                                message:@"媒体没下载下来，换一条动态再试试。"
                                          preferredStyle:UIAlertControllerStyleAlert];
         __weak typeof(self) weakSelf2 = self;
         [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault
@@ -1522,27 +1600,6 @@ static BOOL YSIsSystemClass(Class cls) {
     NSString *name = NSStringFromClass(cls);
     return [name hasPrefix:@"NS"] || [name hasPrefix:@"UI"] || [name hasPrefix:@"CA"] ||
            [name hasPrefix:@"_"] || [name isEqualToString:@"NSObject"];
-}
-
-/// 收集一个对象所有对象型 ivar 的值（只看自定义类层级，防爆）
-static NSArray *YSIvarValues(id object) {
-    NSMutableArray *values = [NSMutableArray array];
-    Class cls = [object class];
-    while (cls && !YSIsSystemClass(cls)) {
-        unsigned int count = 0;
-        Ivar *ivars = class_copyIvarList(cls, &count);
-        for (unsigned int i = 0; i < count; i++) {
-            const char *type = ivar_getTypeEncoding(ivars[i]);
-            if (!type || type[0] != '@') continue;
-            @try {
-                id value = object_getIvar(object, ivars[i]);
-                if (value) [values addObject:value];
-            } @catch (__unused NSException *e) {}
-        }
-        free(ivars);
-        cls = class_getSuperclass(cls);
-    }
-    return values;
 }
 
 static BOOL YSLooksLikeMediaURL(NSString *string, BOOL *isVideo) {

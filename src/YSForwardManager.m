@@ -521,6 +521,19 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             [cls alloc], initSightSel, draft);
                     }
                     YSLog(@"compose initWithSightDraft ok=%d", compose != nil);
+                    if (compose) {
+                        SEL sel = NSSelectorFromString(
+                            @"ImageSelectorController:didSelectSightDraft:");
+                        if ([compose respondsToSelector:sel]) {
+                            @try {
+                                ((void (*)(id, SEL, id, id))objc_msgSend)(
+                                    compose, sel, nil, draft);
+                                YSLog(@"didSelectSightDraft called");
+                            } @catch (NSException *e) {
+                                YSLog(@"didSelectSightDraft exception %@", e.reason);
+                            }
+                        }
+                    }
                     @try {
                         SEL validSel = NSSelectorFromString(@"isSightResourceValid");
                         if ([draft respondsToSelector:validSel]) {

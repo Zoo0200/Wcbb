@@ -321,19 +321,61 @@ static void YSSetMemList(id self, SEL _cmd, id newValue) {
 
 static const void *kYSWrapKey = &kYSWrapKey;
 
+static BOOL YSIsWrap(id obj) {
+    return obj && [NSStringFromClass([obj class]) containsString:@"MessageWrap"];
+}
+
 static id YSWrapFromCell(id cell) {
-    for (NSString *key in @[@"messageWrap", @"msgWrap", @"m_messageWrap",
-                            @"messageModel", @"m_oMessageWrap"]) {
-        id wrap = YSSafeValue(cell, key);
-        if (wrap && [NSStringFromClass([wrap class]) containsString:@"Wrap"]) {
-            return wrap;
-        }
-        if (wrap) {
-            id inner = YSSafeValue(wrap, @"messageWrap")
-                ?: YSSafeValue(wrap, @"msgWrap");
-            if (inner) return inner;
+    NSArray<NSString *> *keys = @[
+        @"m_messageWrap", @"messageWrap", @"msgWrap", @"m_oMessageWrap",
+        @"m_refMessageWrap", @"m_oSelectedMessageWrap", @"selectedMessageWrap",
+        @"m_viewModel", @"viewModel", @"m_messageViewModel", @"messageViewModel",
+        @"parentViewModel", @"m_parentViewModel", @"parentModel", @"m_parentModel",
+        @"cellData", @"m_cellData", @"messageModel", @"m_messageModel",
+        @"m_parent", @"parent", @"delegate", @"_delegate",
+    ];
+    // BFS 三层：cell -> viewModel -> messageWrap 等路径
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:@[cell, @""]];
+    NSMutableSet *seen = [NSMutableSet set];
+    while (queue.count) {
+        NSArray *entry = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        id obj = entry[0];
+        NSString *path = entry[1];
+        if (!obj || [seen containsObject:obj]) continue;
+        [seen addObject:obj];
+        if ([path componentsSeparatedByString:@"."].count > 3) continue;
+        for (NSString *key in keys) {
+            id value = YSSafeValue(obj, key);
+            if (!value) continue;
+            NSString *nextPath = path.length
+                ? [NSString stringWithFormat:@"%@.%@", path, key] : key;
+            if (YSIsWrap(value)) {
+                YSLog(@"wrap hit via %@", nextPath);
+                return value;
+            }
+            if (![value isKindOfClass:[NSString class]] &&
+                ![value isKindOfClass:[NSNumber class]] &&
+                ![value isKindOfClass:[NSArray class]] &&
+                ![value isKindOfClass:[NSDictionary class]]) {
+                [queue addObject:@[value, nextPath]];
+            }
         }
     }
+    // 取不到：dump cell 属性名供下轮定位
+    NSMutableArray *names = [NSMutableArray array];
+    for (Class cls = [cell class]; cls && cls != [UIView class];
+         cls = class_getSuperclass(cls)) {
+        unsigned int count = 0;
+        objc_property_t *props = class_copyPropertyList(cls, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            [names addObject:@(property_getName(props[i]))];
+        }
+        if (props) free(props);
+    }
+    YSLog(@"wrap not found cell=%@ props=%@",
+          NSStringFromClass([cell class]),
+          [names componentsJoinedByString:@","]);
     return nil;
 }
 

@@ -12,6 +12,7 @@
 @property (nonatomic, strong) id locationInfo;
 @property (nonatomic, copy) NSString *sightPath;
 @property (nonatomic, assign) NSUInteger mediaCount;
+@property (nonatomic, strong) id mediaItem;
 @end
 
 @interface YSForwardManager : NSObject

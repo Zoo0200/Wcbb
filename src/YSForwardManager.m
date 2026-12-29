@@ -372,6 +372,27 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                 @try {
                     id draft = [[draftClass alloc] init];
                     NSString *draftPath = videoPath ?: self.moment.sightPath;
+                    @try {
+                        id mediaItem = self.moment.mediaItem;
+                        SEL saveSel = NSSelectorFromString(@"saveSightDataFromPath:");
+                        if (mediaItem && videoPath &&
+                            [mediaItem respondsToSelector:saveSel]) {
+                            ((void (*)(id, SEL, id))objc_msgSend)(
+                                mediaItem, saveSel, videoPath);
+                            SEL pathSel = NSSelectorFromString(@"pathForSightData");
+                            id saved = ((id (*)(id, SEL))objc_msgSend)(
+                                mediaItem, pathSel);
+                            YSLog(@"savedSightPath=%@ exists=%d", saved,
+                                  [saved isKindOfClass:[NSString class]] &&
+                                  [[NSFileManager defaultManager]
+                                      fileExistsAtPath:saved]);
+                            if ([saved isKindOfClass:[NSString class]]) {
+                                draftPath = saved;
+                            }
+                        }
+                    } @catch (NSException *e) {
+                        YSLog(@"saveSight exception %@", e.reason);
+                    }
                     if (NO && self.moment.sightPath) {
                         NSString *copied = [NSTemporaryDirectory()
                             stringByAppendingPathComponent:
@@ -1423,6 +1444,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                     YSLogClassInfo([firstWrap class], @"mediaWrap");
                     @try {
                         id mediaItem = [firstWrap valueForKey:@"mediaItem"];
+                        moment.mediaItem = mediaItem;
                         if (mediaItem) {
                             YSLogClassInfo([mediaItem class], @"mediaItem");
                             SEL pathSel = NSSelectorFromString(@"pathForSightData");

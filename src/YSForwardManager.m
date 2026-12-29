@@ -47,8 +47,13 @@ static BOOL YSLooksLikeVideo(NSURL *url, id media) {
 
 #pragma mark - 转发确认页
 
-/// 找微信原生朋友圈发表页类：先适配表，再全类扫描按名字打分
+/// 找微信原生朋友圈发表页类：先适配表，再全类扫描按名字打分。
+/// 命中 WCNewCommitViewController 后缓存，避免纯文案每次全类扫描造成卡顿。
 static NSArray<Class> *YSComposeCandidateClasses(void) {
+    static NSArray<Class> *cached = nil;
+    @synchronized ([YSForwardManager class]) {
+        if (cached.count > 0) return cached;
+    }
     NSMutableArray<Class> *result = [NSMutableArray array];
     for (NSUInteger i = 0; i < YS_COUNT(YSAdapterComposeVCNames); i++) {
         Class cls = NSClassFromString(YSAdapterComposeVCNames[i]);
@@ -56,6 +61,11 @@ static NSArray<Class> *YSComposeCandidateClasses(void) {
             ![result containsObject:cls]) {
             [result addObject:cls];
         }
+    }
+    Class exact = NSClassFromString(@"WCNewCommitViewController");
+    if (exact && [result containsObject:exact]) {
+        @synchronized ([YSForwardManager class]) { cached = [result copy]; }
+        return cached;
     }
     int total = objc_getClassList(NULL, 0);
     if (total <= 0) return result;
@@ -90,6 +100,10 @@ static NSArray<Class> *YSComposeCandidateClasses(void) {
     for (NSArray *entry in scored) {
         if (result.count >= 5) break;
         [result addObject:entry[1]];
+    }
+    if (exact && [result containsObject:exact]) {
+        @synchronized ([YSForwardManager class]) { cached = [result copy]; }
+        return cached;
     }
     return result;
 }
@@ -151,6 +165,76 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
     for (UIView *subview in view.subviews) {
         YSFillComposeView(subview, text, locationName, depth + 1);
     }
+}
+
+/// 纯文案同步预填：发表页创建后、present 前先 loadViewIfNeeded，
+/// 直接取其 textView 用 insertString:/setText: 填入，避免旧版 present 后
+/// 等 0.4 秒才递归找输入框。present 完成时再调用一次只做校验/补填。
+static BOOL YSPrefillComposeSynchronously(UIViewController *compose,
+                                          NSString *text,
+                                          NSString *locationName,
+                                          NSString *phase,
+                                          NSTimeInterval startTime) {
+    if (!compose) return NO;
+    NSTimeInterval begin = [NSDate timeIntervalSinceReferenceDate];
+    NSString *method = @"none";
+    id input = nil;
+    BOOL filled = NO;
+    @try {
+        [compose loadViewIfNeeded];
+        input = YSSafeValue(compose, @"textView");
+        NSString *existing = nil;
+        id existingValue = YSSafeValue(input, @"text");
+        if ([existingValue isKindOfClass:[NSString class]]) {
+            existing = existingValue;
+        }
+        if (text.length == 0) {
+            method = @"empty";
+            filled = YES;
+        } else if ([existing isEqualToString:text]) {
+            method = @"already";
+            filled = YES;
+        } else if (input && existing.length == 0 &&
+                   [input respondsToSelector:@selector(insertString:)]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(
+                input, @selector(insertString:), text);
+            method = @"insertString";
+        } else if (input && [input respondsToSelector:@selector(setText:)]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(
+                input, @selector(setText:), text);
+            method = @"setText";
+        }
+        id afterValue = YSSafeValue(input, @"text");
+        filled = text.length == 0 ||
+            ([afterValue isKindOfClass:[NSString class]] &&
+             [(NSString *)afterValue isEqualToString:text]);
+        if (filled && ![method isEqualToString:@"already"] &&
+            [input isKindOfClass:[UITextView class]]) {
+            UITextView *textView = (UITextView *)input;
+            id delegate = textView.delegate;
+            if ([delegate respondsToSelector:@selector(textViewDidChange:)]) {
+                [(id)delegate textViewDidChange:textView];
+            }
+        }
+        // 定位标签与文案兜底同步处理；文案已填时递归不会重复写入。
+        YSFillComposeView(compose.view, filled ? nil : text, locationName, 0);
+        if (!filled) {
+            id retryValue = YSSafeValue(input, @"text");
+            filled = [retryValue isKindOfClass:[NSString class]] &&
+                [(NSString *)retryValue isEqualToString:text];
+            if (filled) method = @"recursive";
+        }
+    } @catch (NSException *e) {
+        YSLog(@"text prefill exception phase=%@ %@", phase, e.reason);
+    }
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    YSLog(@"text prefill phase=%@ method=%@ ok=%d textLen=%lu input=%@ "
+          @"costMs=%.1f elapsedMs=%.1f",
+          phase, method, filled, (unsigned long)text.length,
+          input ? NSStringFromClass([input class]) : @"(nil)",
+          (now - begin) * 1000.0,
+          startTime > 0 ? (now - startTime) * 1000.0 : 0);
+    return filled;
 }
 
 
@@ -215,7 +299,12 @@ static void YSAdjustComposeLayout(UIView *root, NSUInteger imageCount, NSString 
 @interface YSForwardComposeViewController : UIViewController <NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) YSMoment *moment;
 @property (nonatomic, assign) BOOL directMode; // 点转发直接缓存进发表页，不出确认页
+@property (nonatomic, weak) UIViewController *presenterOverride;
+@property (nonatomic, assign) NSTimeInterval forwardStartTime;
+- (BOOL)openNativeComposeWithFiles:(NSArray<NSString *> *)files;
 @end
+
+static YSForwardComposeViewController *YSActiveTextForward = nil;
 
 @implementation YSForwardComposeViewController {
     UITextView *_textView;
@@ -427,6 +516,9 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
           (unsigned long)files.count, (unsigned long)images.count,
           videoPath ? @"yes" : @"no", (unsigned long)text.length,
           locationName ?: @"(none)");
+    BOOL isPureText = files.count == 0 && !videoPath && images.count == 0;
+    NSTimeInterval forwardStart = self.forwardStartTime > 0
+        ? self.forwardStartTime : [NSDate timeIntervalSinceReferenceDate];
     for (Class cls in YSComposeCandidateClasses()) {
         UIViewController *compose = nil;
         // 注意：initWithImages:contacts: 期望的是微信图片模型而非 UIImage，
@@ -844,20 +936,33 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                 }
             } @catch (__unused NSException *e) {}
         }
-        // 诊断：媒体没添加上时把发表页类名+属性复制到剪贴板，方便发给作者调适配
-        NSMutableString *diag = [NSMutableString stringWithFormat:
-            @"compose=%@ props:", NSStringFromClass(cls)];
-        for (NSString *prop in [types.allKeys sortedArrayUsingSelector:
-                                @selector(compare:)]) {
-            [diag appendFormat:@" %@:%@", prop, types[prop]];
+        if (!isPureText) {
+            NSMutableString *diag = [NSMutableString stringWithFormat:
+                @"compose=%@ props:", NSStringFromClass(cls)];
+            for (NSString *prop in [types.allKeys sortedArrayUsingSelector:
+                                    @selector(compare:)]) {
+                [diag appendFormat:@" %@:%@", prop, types[prop]];
+            }
+            YSLog(@"%@", diag);
+        } else {
+            // 参考路径：initWithTextType 后、present 前同步 load + 填 textView。
+            YSPrefillComposeSynchronously(compose, text, locationName,
+                                          @"pre-present", forwardStart);
         }
-        YSLog(@"%@", diag);
         UINavigationController *nav =
             [[UINavigationController alloc] initWithRootViewController:compose];
         nav.modalPresentationStyle = UIModalPresentationFullScreen;
-        UIViewController *presenter = self.presentingViewController ?: self;
+        UIViewController *presenter = self.presenterOverride ?:
+            self.presentingViewController ?: self;
         void (^presentBlock)(void) = ^{
             [presenter presentViewController:nav animated:YES completion:^{
+                if (isPureText) {
+                    YSPrefillComposeSynchronously(compose, text, locationName,
+                                                  @"present-completion",
+                                                  forwardStart);
+                    YSActiveTextForward = nil;
+                    return;
+                }
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                              (int64_t)(0.4 * NSEC_PER_SEC)),
                                dispatch_get_main_queue(), ^{
@@ -896,7 +1001,8 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                 });
             }];
         };
-        if (presenter != self) {
+        if (!self.presenterOverride && presenter != self &&
+            self.presentingViewController) {
             [self dismissViewControllerAnimated:NO completion:presentBlock];
         } else {
             presentBlock();
@@ -1952,6 +2058,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
 + (NSString *)lastDiagnostic { return YSLastDiagnostic ?: @"无"; }
 
 + (void)presentForwardForMoment:(YSMoment *)moment fromViewController:(UIViewController *)presenter {
+    NSTimeInterval forwardStart = [NSDate timeIntervalSinceReferenceDate];
     if (moment.dataItem) {
         @try {
             id contentObj = [moment.dataItem valueForKey:@"contentObj"];
@@ -2028,6 +2135,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         @try {
             id contentObj = [moment.dataItem valueForKey:@"contentObj"];
             NSInteger type = [[contentObj valueForKey:@"type"] integerValue];
+            moment.momentType = type;
             NSString *contentCls = contentObj
                 ? NSStringFromClass([contentObj class]) : @"(nil)";
             BOOL looksFinder = [contentCls containsString:@"Finder"] ||
@@ -2058,6 +2166,24 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
             }
         } @catch (NSException *e) {
             YSLog(@"forward VC exception %@", e.reason);
+        }
+        BOOL isPureText = moment.momentType == 2 ||
+            (moment.text.length > 0 && !moment.videoURL &&
+             moment.imageURLs.count == 0 && moment.mediaCount == 0 &&
+             moment.fallbackImages.count == 0);
+        if (isPureText) {
+            YSForwardComposeViewController *textForward =
+                [[YSForwardComposeViewController alloc] init];
+            textForward.moment = moment;
+            textForward.directMode = YES;
+            textForward.presenterOverride = presenter;
+            textForward.forwardStartTime = forwardStart;
+            YSActiveTextForward = textForward;
+            YSLog(@"text forward direct start type=%ld textLen=%lu",
+                  (long)moment.momentType, (unsigned long)moment.text.length);
+            if ([textForward openNativeComposeWithFiles:@[]]) return;
+            YSActiveTextForward = nil;
+            YSLog(@"text forward direct failed, fallback directMode");
         }
         SEL imageSel = NSSelectorFromString(@"presentImageCommitViewController:wcDataItem:");
         SEL videoSel = NSSelectorFromString(
@@ -2105,9 +2231,28 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
             YSLog(@"native present exception %@", e.reason);
         }
     }
+    BOOL isPureText = moment.momentType == 2 ||
+        (moment.text.length > 0 && !moment.videoURL &&
+         moment.imageURLs.count == 0 && moment.mediaCount == 0 &&
+         moment.fallbackImages.count == 0);
+    if (isPureText) {
+        YSForwardComposeViewController *textForward =
+            [[YSForwardComposeViewController alloc] init];
+        textForward.moment = moment;
+        textForward.directMode = YES;
+        textForward.presenterOverride = presenter;
+        textForward.forwardStartTime = forwardStart;
+        YSActiveTextForward = textForward;
+        YSLog(@"text forward direct start type=%ld textLen=%lu",
+              (long)moment.momentType, (unsigned long)moment.text.length);
+        if ([textForward openNativeComposeWithFiles:@[]]) return;
+        YSActiveTextForward = nil;
+        YSLog(@"text forward direct failed, fallback directMode");
+    }
     YSForwardComposeViewController *compose = [[YSForwardComposeViewController alloc] init];
     compose.moment = moment;
     compose.directMode = YES;
+    compose.forwardStartTime = forwardStart;
     compose.modalPresentationStyle = UIModalPresentationOverFullScreen;
     compose.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
     [presenter presentViewController:compose animated:YES completion:nil];

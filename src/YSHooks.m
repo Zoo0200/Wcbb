@@ -17,6 +17,7 @@ static const void *kYSMenuOrigWidthKey = &kYSMenuOrigWidthKey;
 static const void *kYSMenuCellKey = &kYSMenuCellKey;
 static const void *kYSMenuViewKey = &kYSMenuViewKey;
 static const void *kYSMenuPillKey = &kYSMenuPillKey;
+static const void *kYSMenuOriginalFrameKey = &kYSMenuOriginalFrameKey;
 static __weak UITableView *YSLastTimelineTableView = nil;
 static __weak UIViewController *YSLastTimelineVC = nil;
 
@@ -273,7 +274,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"暴暴助手", @"2.3.9", [YSSettingsViewController class]);
+        @"暴暴助手", @"2.4.0", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -483,56 +484,172 @@ static void YSRemoveForwardPill(UIView *menu) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-/// 独立 pill：不再加宽原生菜单（液态玻璃背景不跟随是跳动根源），
-/// 在原生菜单左侧放一个同风格独立按钮，底色自适应深浅模式。
+static void YSRestoreOperateMenuFrame(UIView *menu) {
+    NSValue *value = objc_getAssociatedObject(menu, kYSMenuOriginalFrameKey);
+    if (value) menu.frame = value.CGRectValue;
+    objc_setAssociatedObject(menu, kYSMenuOriginalFrameKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+/// 在菜单同一水平带、菜单右侧找最近的小按钮（通常是「··」），
+/// 转发 pill 放在评论右侧时避开它。
+static CGRect YSFindOperateDotsFrame(UIView *root, UIView *menu,
+                                     UIView *container, CGFloat *bestX,
+                                     NSUInteger depth) {
+    CGRect found = CGRectNull;
+    if (!root || depth > 7) return found;
+    for (UIView *sub in root.subviews) {
+        if (sub == menu || sub.tag == 9912 || sub.hidden || sub.alpha < 0.05) {
+            continue;
+        }
+        if ([sub isKindOfClass:[UIButton class]]) {
+            CGRect frame = [sub convertRect:sub.bounds toView:container];
+            CGFloat centerDelta = fabs(CGRectGetMidY(frame) -
+                                       CGRectGetMidY(menu.frame));
+            if (CGRectGetMinX(frame) >= CGRectGetMaxX(menu.frame) - 2 &&
+                centerDelta <= MAX(18, CGRectGetHeight(menu.frame) * 0.65) &&
+                frame.size.width >= 24 && frame.size.width <= 76 &&
+                frame.size.height >= 18 && frame.size.height <= 52 &&
+                CGRectGetMinX(frame) < *bestX) {
+                *bestX = CGRectGetMinX(frame);
+                found = frame;
+            }
+        }
+        CGRect child = YSFindOperateDotsFrame(sub, menu, container, bestX,
+                                              depth + 1);
+        if (!CGRectIsNull(child)) found = child;
+    }
+    return found;
+}
+
+/// 独立 pill：不加宽原生菜单（液态玻璃背景不跟随是跳动根源）。
+/// 转发贴在评论右侧，与原生菜单同高、同圆角、玻璃底；右侧空间不足时
+/// 在首帧渲染前整体左移原生菜单，避开「··」，不逐帧改 frame。
 static void YSOperateShow(id self, SEL _cmd, id item, CGPoint point) {
     UIView *menu = (UIView *)self;
     YSRemoveForwardPill(menu);
+    YSRestoreOperateMenuFrame(menu);
     if (YSOriginalOperateShow) YSOriginalOperateShow(self, _cmd, item, point);
     if (!YSPreferences.enabled || menu.hidden || !menu.superview) return;
     UIView *container = menu.superview;
-    CGRect mf = menu.frame;
+    CGRect originalFrame = menu.frame;
+    CGRect mf = originalFrame;
     CGFloat width = 64;
-    CGFloat height = MAX(34, MIN(44, CGRectGetHeight(mf)));
-    CGFloat x = CGRectGetMinX(mf) - width - 4;
-    CGFloat y = CGRectGetMidY(mf) - height / 2;
-    if (x < 4) {
-        x = MAX(4, CGRectGetMinX(mf));
-        y = CGRectGetMinY(mf) - height - 4;
-        if (y < 0) y = CGRectGetMaxY(mf) + 4;
+    CGFloat height = CGRectGetHeight(mf);
+    if (height < 30 || height > 56) height = MAX(34, MIN(48, height));
+    CGFloat gap = 4;
+    CGRect safeBounds = UIEdgeInsetsInsetRect(container.bounds,
+                                              container.safeAreaInsets);
+    CGFloat rightLimit = CGRectGetMaxX(safeBounds) - 4;
+    CGFloat bestDotsX = CGFLOAT_MAX;
+    CGRect dotsFrame = CGRectNull;
+    UIView *searchRoot = container;
+    for (NSUInteger level = 0; level < 4 && searchRoot; level++) {
+        dotsFrame = YSFindOperateDotsFrame(searchRoot, menu, container,
+                                           &bestDotsX, 0);
+        if (!CGRectIsNull(dotsFrame)) break;
+        searchRoot = searchRoot.superview;
     }
+    if (!CGRectIsNull(dotsFrame)) {
+        rightLimit = MIN(rightLimit, CGRectGetMinX(dotsFrame) - 6);
+    }
+    CGFloat desiredX = CGRectGetMaxX(mf) + gap;
+    CGFloat shift = MAX(0, desiredX + width - rightLimit);
+    CGFloat maxShift = MAX(0, CGRectGetMinX(mf) -
+                              (CGRectGetMinX(safeBounds) + 4));
+    shift = MIN(shift, maxShift);
+    if (shift > 0.5) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        mf.origin.x -= shift;
+        menu.frame = mf;
+        [CATransaction commit];
+        objc_setAssociatedObject(menu, kYSMenuOriginalFrameKey,
+                                 [NSValue valueWithCGRect:originalFrame],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        desiredX = CGRectGetMaxX(mf) + gap;
+    }
+    if (desiredX + width > rightLimit) {
+        width = MAX(52, rightLimit - desiredX);
+    }
+    CGFloat x = desiredX;
+    CGFloat y = CGRectGetMidY(mf) - height / 2;
+    CGFloat corner = menu.layer.cornerRadius;
+    if (corner <= 0 || corner > height / 2) corner = height / 2;
+
     UIButton *pill = [UIButton buttonWithType:UIButtonTypeCustom];
     pill.tag = 9912;
     pill.frame = CGRectMake(x, y, width, height);
-    pill.backgroundColor = [UIColor systemBackgroundColor];
-    pill.layer.cornerRadius = height / 2;
+    pill.backgroundColor = [UIColor clearColor];
+    pill.layer.cornerRadius = corner;
     pill.layer.shadowColor = [UIColor blackColor].CGColor;
-    pill.layer.shadowOpacity = 0.15;
-    pill.layer.shadowRadius = 6;
+    pill.layer.shadowOpacity = 0.14;
+    pill.layer.shadowRadius = 8;
     pill.layer.shadowOffset = CGSizeMake(0, 2);
+    pill.accessibilityLabel = @"转发到朋友圈";
+
+    UIView *backdrop = [[UIView alloc] initWithFrame:pill.bounds];
+    backdrop.userInteractionEnabled = NO;
+    backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+        UIViewAutoresizingFlexibleHeight;
+    backdrop.backgroundColor = [[UIColor systemBackgroundColor]
+        colorWithAlphaComponent:0.88];
+    backdrop.layer.cornerRadius = corner;
+    backdrop.layer.masksToBounds = YES;
+    backdrop.layer.borderWidth = 0.5;
+    backdrop.layer.borderColor = [[UIColor separatorColor]
+        colorWithAlphaComponent:0.45].CGColor;
+    UIVisualEffectView *glass = [[UIVisualEffectView alloc]
+        initWithEffect:[UIBlurEffect
+            effectWithStyle:UIBlurEffectStyleSystemMaterial]];
+    glass.frame = backdrop.bounds;
+    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth |
+        UIViewAutoresizingFlexibleHeight;
+    glass.userInteractionEnabled = NO;
+    [backdrop addSubview:glass];
+    [pill insertSubview:backdrop atIndex:0];
+
     [pill setTitle:@"转发" forState:UIControlStateNormal];
     [pill setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
-    pill.titleLabel.font = [UIFont systemFontOfSize:15];
+    pill.titleLabel.font = [UIFont systemFontOfSize:16];
     [pill addTarget:pill action:@selector(ys_forwardFromOperateMenu:)
      forControlEvents:UIControlEventTouchUpInside];
     objc_setAssociatedObject(pill, kYSMenuViewKey, menu,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    pill.alpha = 0;
+    pill.transform = CGAffineTransformConcat(
+        CGAffineTransformMakeTranslation(6, 0),
+        CGAffineTransformMakeScale(0.97, 0.97));
     [container insertSubview:pill aboveSubview:menu];
     objc_setAssociatedObject(menu, kYSMenuPillKey, pill,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    YSLog(@"menu pill shown frame=%@ menuFrame=%@ container=%@",
-          NSStringFromCGRect(pill.frame), NSStringFromCGRect(mf),
-          NSStringFromClass([container class]));
+    [UIView animateWithDuration:0.20 delay:0
+                        options:UIViewAnimationOptionCurveEaseOut |
+                                UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        pill.alpha = 1;
+        pill.transform = CGAffineTransformIdentity;
+    } completion:nil];
+    YSLog(@"menu pill shown side=right frame=%@ menuFrame=%@ original=%@ "
+          @"dots=%@ rightLimit=%.1f shift=%.1f container=%@",
+          NSStringFromCGRect(pill.frame), NSStringFromCGRect(menu.frame),
+          NSStringFromCGRect(originalFrame),
+          CGRectIsNull(dotsFrame) ? @"(none)" : NSStringFromCGRect(dotsFrame),
+          rightLimit, shift, NSStringFromClass([container class]));
 }
 
 static void YSOperateHide(id self, SEL _cmd) {
     YSRemoveForwardPill((UIView *)self);
     if (YSOriginalOperateHide) YSOriginalOperateHide(self, _cmd);
+    YSRestoreOperateMenuFrame((UIView *)self);
 }
 
 static void YSOperateMove(id self, SEL _cmd) {
     YSRemoveForwardPill((UIView *)self);
     if (YSOriginalOperateMove) YSOriginalOperateMove(self, _cmd);
+    if (![(UIView *)self superview]) {
+        YSRestoreOperateMenuFrame((UIView *)self);
+    }
 }
 
 static void YSInstallOperateShowHook(void) {

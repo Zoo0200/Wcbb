@@ -14,6 +14,7 @@
 @property (nonatomic, assign) NSUInteger mediaCount;
 @property (nonatomic, strong) id mediaItem;
 @property (nonatomic, copy) NSArray<NSString *> *nativeImagePaths;
+@property (nonatomic, assign) NSInteger momentType; // contentObj.type：1 图文，2 纯文案，15 视频
 @end
 
 @interface YSForwardManager : NSObject

@@ -936,19 +936,48 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                 }
             } @catch (__unused NSException *e) {}
         }
-        if (!isPureText) {
-            NSMutableString *diag = [NSMutableString stringWithFormat:
-                @"compose=%@ props:", NSStringFromClass(cls)];
-            for (NSString *prop in [types.allKeys sortedArrayUsingSelector:
-                                    @selector(compare:)]) {
-                [diag appendFormat:@" %@:%@", prop, types[prop]];
+        // 图文/视频/纯文案统一：present 前同步预填文案+定位+图片，
+        // 不再等 present 后 0.4/1.0 秒；完成回调立即校验补填一次。
+        NSMutableArray<NSString *> *imagePaths = [NSMutableArray array];
+        for (NSString *path in files) {
+            NSString *ext = path.pathExtension.lowercaseString;
+            if (![@[@"mp4", @"mov", @"m4v"] containsObject:ext]) {
+                [imagePaths addObject:path];
             }
-            YSLog(@"%@", diag);
-        } else {
-            // 参考路径：initWithTextType 后、present 前同步 load + 填 textView。
-            YSPrefillComposeSynchronously(compose, text, locationName,
-                                          @"pre-present", forwardStart);
         }
+        __block BOOL imagesFilled = imagePaths.count == 0;
+        void (^fillImages)(NSString *) = ^(NSString *phase) {
+            if (imagePaths.count == 0) return;
+            BOOL hasOverwrite = [compose respondsToSelector:
+                NSSelectorFromString(@"overwriteImagesWithLocalPaths:")];
+            if (imagesFilled && !hasOverwrite) return; // fill 型防重复追加
+            for (NSString *selName in @[@"overwriteImagesWithLocalPaths:",
+                                        @"fillImagesInNonPhotoPageWithLocalPaths:"]) {
+                SEL sel = NSSelectorFromString(selName);
+                if ([compose respondsToSelector:sel]) {
+                    @try {
+                        NSTimeInterval b = [NSDate timeIntervalSinceReferenceDate];
+                        ((void (*)(id, SEL, id))objc_msgSend)(
+                            compose, sel, imagePaths);
+                        imagesFilled = YES;
+                        YSLog(@"compose images phase=%@ %@ count=%lu costMs=%.1f "
+                              @"elapsedMs=%.1f", phase, selName,
+                              (unsigned long)imagePaths.count,
+                              ([NSDate timeIntervalSinceReferenceDate] - b) * 1000.0,
+                              ([NSDate timeIntervalSinceReferenceDate] - forwardStart) * 1000.0);
+                        break;
+                    } @catch (NSException *e) {
+                        YSLog(@"compose %@ phase=%@ exception %@",
+                              selName, phase, e.reason);
+                    }
+                }
+            }
+        };
+        @try { [compose loadViewIfNeeded]; } @catch (__unused NSException *e) {}
+        YSPrefillComposeSynchronously(compose, text, locationName,
+                                      @"pre-present", forwardStart);
+        fillImages(@"pre-present");
+        YSAdjustComposeLayout(compose.view, imagePaths.count, text);
         UINavigationController *nav =
             [[UINavigationController alloc] initWithRootViewController:compose];
         nav.modalPresentationStyle = UIModalPresentationFullScreen;
@@ -956,49 +985,12 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
             self.presentingViewController ?: self;
         void (^presentBlock)(void) = ^{
             [presenter presentViewController:nav animated:YES completion:^{
-                if (isPureText) {
-                    YSPrefillComposeSynchronously(compose, text, locationName,
-                                                  @"present-completion",
-                                                  forwardStart);
-                    YSActiveTextForward = nil;
-                    return;
-                }
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                             (int64_t)(0.4 * NSEC_PER_SEC)),
-                               dispatch_get_main_queue(), ^{
-                    YSFillComposeView(compose.view, text, locationName, 0);
-                    NSMutableArray<NSString *> *imagePaths = [NSMutableArray array];
-                    for (NSString *path in files) {
-                        NSString *ext = path.pathExtension.lowercaseString;
-                        if (![@[@"mp4", @"mov", @"m4v"] containsObject:ext]) {
-                            [imagePaths addObject:path];
-                        }
-                    }
-                    if (videoPath) {
-                    }
-                    for (NSString *selName in @[@"overwriteImagesWithLocalPaths:",
-                                                @"fillImagesInNonPhotoPageWithLocalPaths:"]) {
-                        SEL sel = NSSelectorFromString(selName);
-                        if (imagePaths.count > 0 &&
-                            [compose respondsToSelector:sel]) {
-                            @try {
-                                ((void (*)(id, SEL, id))objc_msgSend)(
-                                    compose, sel, imagePaths);
-                                YSLog(@"compose %@ count=%lu", selName,
-                                      (unsigned long)imagePaths.count);
-                                break;
-                            } @catch (NSException *e) {
-                                YSLog(@"compose %@ exception %@", selName, e.reason);
-                            }
-                        }
-                    }
-                    YSAdjustComposeLayout(compose.view, imagePaths.count, text);
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                                 (int64_t)(0.6 * NSEC_PER_SEC)),
-                                   dispatch_get_main_queue(), ^{
-                        YSAdjustComposeLayout(compose.view, imagePaths.count, text);
-                    });
-                });
+                YSPrefillComposeSynchronously(compose, text, locationName,
+                                              @"present-completion",
+                                              forwardStart);
+                fillImages(@"present-completion");
+                YSAdjustComposeLayout(compose.view, imagePaths.count, text);
+                if (isPureText) YSActiveTextForward = nil;
             }];
         };
         if (!self.presenterOverride && presenter != self &&

@@ -274,7 +274,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"暴暴助手", @"2.4.0", [YSSettingsViewController class]);
+        @"暴暴助手", @"2.4.1", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -522,130 +522,144 @@ static CGRect YSFindOperateDotsFrame(UIView *root, UIView *menu,
     return found;
 }
 
-/// 独立 pill：不加宽原生菜单（液态玻璃背景不跟随是跳动根源）。
-/// 转发贴在评论右侧，与原生菜单同高、同圆角、玻璃底；右侧空间不足时
-/// 在首帧渲染前整体左移原生菜单，避开「··」，不逐帧改 frame。
+/// 一体式 pill：show 同步（首帧渲染前、禁用隐式动画）一次性加宽原生菜单，
+/// 背景子视图同步宽度，转发按钮加入赞/评论同一容器；展开动画期间不再改 frame。
+static NSString *YSOperateButtonText(UIView *view) {
+    if ([view isKindOfClass:[UIButton class]]) {
+        NSString *t = [(UIButton *)view currentTitle] ?:
+            [(UIButton *)view titleLabel].text;
+        if (t.length) return [t stringByTrimmingCharactersInSet:
+            NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    }
+    for (UIView *sub in view.subviews) {
+        if ([sub isKindOfClass:[UILabel class]] &&
+            [(UILabel *)sub text].length) {
+            return [[(UILabel *)sub text] stringByTrimmingCharactersInSet:
+                NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        }
+    }
+    return @"";
+}
+
+static void YSCollectOperateButtons(UIView *root, UIButton **likeOut,
+                                    UIButton **commentOut) {
+    if (!root || root.hidden) return;
+    if ([root isKindOfClass:[UIButton class]] && root.tag != 9912) {
+        NSString *t = YSOperateButtonText(root);
+        if ([t isEqualToString:@"赞"] || [t isEqualToString:@"取消"] ||
+            [t isEqualToString:@"Like"]) *likeOut = (UIButton *)root;
+        else if ([t isEqualToString:@"评论"] || [t isEqualToString:@"Comment"])
+            *commentOut = (UIButton *)root;
+    }
+    for (UIView *sub in root.subviews)
+        YSCollectOperateButtons(sub, likeOut, commentOut);
+}
+
 static void YSOperateShow(id self, SEL _cmd, id item, CGPoint point) {
     UIView *menu = (UIView *)self;
-    YSRemoveForwardPill(menu);
     YSRestoreOperateMenuFrame(menu);
     if (YSOriginalOperateShow) YSOriginalOperateShow(self, _cmd, item, point);
     if (!YSPreferences.enabled || menu.hidden || !menu.superview) return;
-    UIView *container = menu.superview;
+    UIButton *likeBtn = nil, *commentBtn = nil;
+    YSCollectOperateButtons(menu, &likeBtn, &commentBtn);
+    if (!likeBtn || !commentBtn || !commentBtn.superview) {
+        YSLog(@"menu unified skip like=%d comment=%d frame=%@",
+              likeBtn != nil, commentBtn != nil,
+              NSStringFromCGRect(menu.frame));
+        return;
+    }
+    UIView *btnParent = commentBtn.superview;
+    CGFloat forwardW = MAX(commentBtn.bounds.size.width, 64);
+    CGFloat btnH = MAX(commentBtn.bounds.size.height, menu.bounds.size.height);
     CGRect originalFrame = menu.frame;
-    CGRect mf = originalFrame;
-    CGFloat width = 64;
-    CGFloat height = CGRectGetHeight(mf);
-    if (height < 30 || height > 56) height = MAX(34, MIN(48, height));
-    CGFloat gap = 4;
-    CGRect safeBounds = UIEdgeInsetsInsetRect(container.bounds,
-                                              container.safeAreaInsets);
-    CGFloat rightLimit = CGRectGetMaxX(safeBounds) - 4;
-    CGFloat bestDotsX = CGFLOAT_MAX;
-    CGRect dotsFrame = CGRectNull;
-    UIView *searchRoot = container;
-    for (NSUInteger level = 0; level < 4 && searchRoot; level++) {
-        dotsFrame = YSFindOperateDotsFrame(searchRoot, menu, container,
-                                           &bestDotsX, 0);
-        if (!CGRectIsNull(dotsFrame)) break;
-        searchRoot = searchRoot.superview;
-    }
-    if (!CGRectIsNull(dotsFrame)) {
-        rightLimit = MIN(rightLimit, CGRectGetMinX(dotsFrame) - 6);
-    }
-    CGFloat desiredX = CGRectGetMaxX(mf) + gap;
-    CGFloat shift = MAX(0, desiredX + width - rightLimit);
-    CGFloat maxShift = MAX(0, CGRectGetMinX(mf) -
-                              (CGRectGetMinX(safeBounds) + 4));
-    shift = MIN(shift, maxShift);
-    if (shift > 0.5) {
-        [CATransaction begin];
-        [CATransaction setDisableActions:YES];
-        mf.origin.x -= shift;
-        menu.frame = mf;
-        [CATransaction commit];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CGFloat neededRight = CGRectGetMaxX(commentBtn.frame) + forwardW;
+    CGFloat delta = neededRight - btnParent.bounds.size.width;
+    if (delta > 2) {
+        CGFloat oldOuterW = menu.frame.size.width;
+        CGRect f = menu.frame;
+        f.origin.x = MAX(8, f.origin.x - delta);
+        f.size.width += delta;
+        menu.frame = f;
+        for (UIView *sub in menu.subviews) {
+            if (fabs(sub.frame.size.width - oldOuterW) < 4) {
+                CGRect sf = sub.frame;
+                sf.size.width += delta;
+                sub.frame = sf;
+                sub.autoresizingMask |= UIViewAutoresizingFlexibleWidth;
+            }
+        }
+        if (btnParent != menu &&
+            fabs(btnParent.frame.size.width - oldOuterW) < 4) {
+            CGRect pf = btnParent.frame;
+            pf.size.width += delta;
+            btnParent.frame = pf;
+        }
+        YSSyncMenuBackgrounds(menu);
         objc_setAssociatedObject(menu, kYSMenuOriginalFrameKey,
                                  [NSValue valueWithCGRect:originalFrame],
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        desiredX = CGRectGetMaxX(mf) + gap;
     }
-    if (desiredX + width > rightLimit) {
-        width = MAX(52, rightLimit - desiredX);
+    UIButton *forwardBtn = [btnParent viewWithTag:9912];
+    if (!forwardBtn) {
+        forwardBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        forwardBtn.tag = 9912;
+        forwardBtn.accessibilityLabel = @"转发到朋友圈";
+        [forwardBtn addTarget:forwardBtn
+                       action:@selector(ys_forwardFromOperateMenu:)
+             forControlEvents:UIControlEventTouchUpInside];
+        [btnParent addSubview:forwardBtn];
     }
-    CGFloat x = desiredX;
-    CGFloat y = CGRectGetMidY(mf) - height / 2;
-    CGFloat corner = menu.layer.cornerRadius;
-    if (corner <= 0 || corner > height / 2) corner = height / 2;
-
-    UIButton *pill = [UIButton buttonWithType:UIButtonTypeCustom];
-    pill.tag = 9912;
-    pill.frame = CGRectMake(x, y, width, height);
-    pill.backgroundColor = [UIColor clearColor];
-    pill.layer.cornerRadius = corner;
-    pill.layer.shadowColor = [UIColor blackColor].CGColor;
-    pill.layer.shadowOpacity = 0.14;
-    pill.layer.shadowRadius = 8;
-    pill.layer.shadowOffset = CGSizeMake(0, 2);
-    pill.accessibilityLabel = @"转发到朋友圈";
-
-    UIView *backdrop = [[UIView alloc] initWithFrame:pill.bounds];
-    backdrop.userInteractionEnabled = NO;
-    backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth |
-        UIViewAutoresizingFlexibleHeight;
-    backdrop.backgroundColor = [[UIColor systemBackgroundColor]
-        colorWithAlphaComponent:0.88];
-    backdrop.layer.cornerRadius = corner;
-    backdrop.layer.masksToBounds = YES;
-    backdrop.layer.borderWidth = 0.5;
-    backdrop.layer.borderColor = [[UIColor separatorColor]
-        colorWithAlphaComponent:0.45].CGColor;
-    UIVisualEffectView *glass = [[UIVisualEffectView alloc]
-        initWithEffect:[UIBlurEffect
-            effectWithStyle:UIBlurEffectStyleSystemMaterial]];
-    glass.frame = backdrop.bounds;
-    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth |
-        UIViewAutoresizingFlexibleHeight;
-    glass.userInteractionEnabled = NO;
-    [backdrop addSubview:glass];
-    [pill insertSubview:backdrop atIndex:0];
-
-    [pill setTitle:@"转发" forState:UIControlStateNormal];
-    [pill setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
-    pill.titleLabel.font = [UIFont systemFontOfSize:16];
-    [pill addTarget:pill action:@selector(ys_forwardFromOperateMenu:)
-     forControlEvents:UIControlEventTouchUpInside];
-    objc_setAssociatedObject(pill, kYSMenuViewKey, menu,
+    forwardBtn.hidden = NO;
+    forwardBtn.alpha = 1;
+    forwardBtn.transform = CGAffineTransformIdentity;
+    forwardBtn.backgroundColor = [UIColor clearColor];
+    forwardBtn.titleLabel.font = commentBtn.titleLabel.font ?:
+        [UIFont systemFontOfSize:16];
+    UIColor *color = [commentBtn titleColorForState:UIControlStateNormal] ?:
+        [UIColor labelColor];
+    [forwardBtn setTitle:@"转发" forState:UIControlStateNormal];
+    [forwardBtn setTitleColor:color forState:UIControlStateNormal];
+    [forwardBtn setTitleColor:[color colorWithAlphaComponent:0.65]
+                     forState:UIControlStateHighlighted];
+    forwardBtn.frame = CGRectMake(CGRectGetMaxX(commentBtn.frame),
+                                  commentBtn.frame.origin.y, forwardW, btnH);
+    forwardBtn.autoresizingMask = UIViewAutoresizingNone;
+    objc_setAssociatedObject(forwardBtn, kYSMenuViewKey, menu,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    pill.alpha = 0;
-    pill.transform = CGAffineTransformConcat(
-        CGAffineTransformMakeTranslation(6, 0),
-        CGAffineTransformMakeScale(0.97, 0.97));
-    [container insertSubview:pill aboveSubview:menu];
-    objc_setAssociatedObject(menu, kYSMenuPillKey, pill,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [UIView animateWithDuration:0.20 delay:0
-                        options:UIViewAnimationOptionCurveEaseOut |
-                                UIViewAnimationOptionAllowUserInteraction
-                     animations:^{
-        pill.alpha = 1;
-        pill.transform = CGAffineTransformIdentity;
-    } completion:nil];
-    YSLog(@"menu pill shown side=right frame=%@ menuFrame=%@ original=%@ "
-          @"dots=%@ rightLimit=%.1f shift=%.1f container=%@",
-          NSStringFromCGRect(pill.frame), NSStringFromCGRect(menu.frame),
-          NSStringFromCGRect(originalFrame),
-          CGRectIsNull(dotsFrame) ? @"(none)" : NSStringFromCGRect(dotsFrame),
-          rightLimit, shift, NSStringFromClass([container class]));
+    UIView *divider = [btnParent viewWithTag:9911];
+    if (!divider) {
+        divider = [[UIView alloc] initWithFrame:CGRectZero];
+        divider.tag = 9911;
+        [btnParent addSubview:divider];
+    }
+    divider.hidden = NO;
+    divider.backgroundColor = [[UIColor labelColor] colorWithAlphaComponent:0.18];
+    divider.frame = CGRectMake(CGRectGetMaxX(commentBtn.frame),
+                               commentBtn.frame.origin.y + btnH * 0.25,
+                               0.5, btnH * 0.5);
+    divider.autoresizingMask = UIViewAutoresizingNone;
+    [btnParent bringSubviewToFront:forwardBtn];
+    [CATransaction commit];
+    YSLog(@"menu unified shown frame=%@ original=%@ delta=%.1f "
+          @"like=%@ comment=%@ forward=%@ parent=%@",
+          NSStringFromCGRect(menu.frame), NSStringFromCGRect(originalFrame),
+          MAX(delta, 0), NSStringFromCGRect(likeBtn.frame),
+          NSStringFromCGRect(commentBtn.frame),
+          NSStringFromCGRect(forwardBtn.frame),
+          NSStringFromClass([btnParent class]));
 }
 
 static void YSOperateHide(id self, SEL _cmd) {
-    YSRemoveForwardPill((UIView *)self);
+    // 一体式转发按钮留在原生容器内复用，隐藏时只恢复菜单原 frame
+    (void)0;
     if (YSOriginalOperateHide) YSOriginalOperateHide(self, _cmd);
     YSRestoreOperateMenuFrame((UIView *)self);
 }
 
 static void YSOperateMove(id self, SEL _cmd) {
-    YSRemoveForwardPill((UIView *)self);
+    (void)0;
     if (YSOriginalOperateMove) YSOriginalOperateMove(self, _cmd);
     if (![(UIView *)self superview]) {
         YSRestoreOperateMenuFrame((UIView *)self);

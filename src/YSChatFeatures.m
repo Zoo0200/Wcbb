@@ -204,82 +204,211 @@ static BOOL YSHook(Class cls, NSString *selName, IMP replacement, IMP *original)
     return YES;
 }
 
+static id YSService(NSString *name);
+static NSString *YSActiveAccount(void);
+static NSString *YSRepeatSession(id wrap, NSString *own);
+static id YSNewMessage(unsigned int type);
+static BOOL YSPerform(id target, NSString *name, NSArray *args);
+static __weak id YSMessageManager;
+
 #pragma mark - 新消息（缓存 + 红包记录）
 
-static NSString *YSRevokeSummary(id arg);
+static BOOL YSProtectRevoke(id arg, id fallbackManager);
 static void YSAddMsg(id self, SEL _cmd, id arg1, id arg2) {
+    YSMessageManager = self;
     @try {
-        // AsyncOnAddMsg:MsgWrap: 第二参是 CMessageWrap（也兼容第一参）
         id wrap = [NSStringFromClass([arg2 class]) containsString:@"MessageWrap"]
             ? arg2 : arg1;
         if (wrap) {
+            // 部分版本撤回系统消息先走 AsyncOnAddMsg（type=10002）
+            if (YSPreferences.antiRevoke &&
+                YSSafeInt(wrap, @"m_uiMessageType") == 10002 &&
+                YSProtectRevoke(wrap, self)) {
+                YSLog(@"revoke protected via addMsg, original kept");
+                return;
+            }
             YSCacheWrap(wrap);
             YSCheckPayment(wrap);
-            NSString *content = YSSafeString(wrap, @"m_nsContent") ?: @"";
-            if ([content containsString:@"revokemsg"]) {
-                YSLog(@"revoke sysmsg via addMsg antiRevoke=%d content=%@",
-                      YSPreferences.antiRevoke, YSTruncate(content, 120));
-                if (YSPreferences.antiRevoke) {
-                    YSAddRecord(@"revoke", @"拦截一次撤回",
-                                YSRevokeSummary(content));
-                    YSShowToast(@"已拦截一次撤回");
-                    return;
-                }
-            }
         }
     } @catch (__unused NSException *e) {}
     if (YSOrigAddMsg) YSOrigAddMsg(self, _cmd, arg1, arg2);
 }
 
-#pragma mark - 防撤回
+#pragma mark - 防撤回（按 chunqing-ios 调用路径：解析 revokemsg ->
+// GetMsg:n64SvrID: 取原消息 -> 确认对方发送 -> 拦截不调原方法 ->
+// AddLocalMsg 插入 type=10000 本地提示，失败 toast 兜底）
 
-static NSString *YSRevokeSummary(id arg) {
-    // arg 可能是 CMessageWrap / NSDictionary / XML 字符串，逐一兼容
-    if ([arg isKindOfClass:[NSString class]]) {
-        NSString *xml = arg;
-        NSString *session = nil;
-        NSRange r = [xml rangeOfString:@"<session>"];
-        if (r.location != NSNotFound) {
-            NSString *rest = [xml substringFromIndex:r.location + r.length];
-            NSRange end = [rest rangeOfString:@"</session>"];
-            if (end.location != NSNotFound) session = [rest substringToIndex:end.location];
-        }
-        NSString *cached = session ? YSMessageCache()[session] : nil;
-        return cached
-            ? [NSString stringWithFormat:@"%@：%@", session, YSTruncate(cached, 60)]
-            : YSTruncate(xml, 80);
-    }
-    if ([arg isKindOfClass:[NSDictionary class]]) {
-        NSString *session = arg[@"session"];
-        NSString *cached = session ? YSMessageCache()[session] : nil;
-        return cached
-            ? [NSString stringWithFormat:@"%@：%@", session, YSTruncate(cached, 60)]
-            : YSTruncate([arg description], 80);
-    }
-    if (arg) return YSDescribeWrap(arg);
-    return @"未知消息";
+static NSString *YSXMLField(NSString *xml, NSString *name) {
+    NSString *open = [NSString stringWithFormat:@"<%@>", name];
+    NSString *close = [NSString stringWithFormat:@"</%@>", name];
+    NSRange r = [xml rangeOfString:open];
+    if (r.location == NSNotFound) return nil;
+    NSString *rest = [xml substringFromIndex:NSMaxRange(r)];
+    NSRange e = [rest rangeOfString:close];
+    if (e.location == NSNotFound) return nil;
+    return [[rest substringToIndex:e.location]
+        stringByTrimmingCharactersInSet:
+            NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
 
-static void YSHandleRevoke(id self, SEL _cmd, id arg, YSVoidIMP original) {
+static NSDictionary *YSRevokeInfo(id arg) {
+    NSString *xml = [arg isKindOfClass:[NSString class]]
+        ? arg : YSSafeString(arg, @"m_nsContent");
+    if (!xml.length || xml.length > 1024 * 1024) return nil;
+    if (![xml containsString:@"<revokemsg"]) return nil;
+    NSMutableDictionary *info = [NSMutableDictionary dictionary];
+    for (NSString *field in @[@"session", @"newmsgid", @"msgid"]) {
+        NSString *v = YSXMLField(xml, field);
+        if (v.length) info[field] = v;
+    }
+    return info.count ? info : nil;
+}
+
+static id YSOriginalMessage(id manager, NSString *session, NSString *identifier) {
+    if (!manager || !session.length || !identifier.length ||
+        identifier.length > 20) return nil;
+    for (NSUInteger i = 0; i < identifier.length; i++) {
+        unichar c = [identifier characterAtIndex:i];
+        if (c < '0' || c > '9') return nil;
+    }
+    uint64_t messageID = strtoull(identifier.UTF8String, NULL, 10);
+    if (!messageID) return nil;
+    SEL sel = NSSelectorFromString(@"GetMsg:n64SvrID:");
+    if (![manager respondsToSelector:sel]) {
+        YSLog(@"revoke GetMsg missing on %@", NSStringFromClass([manager class]));
+        return nil;
+    }
+    NSMethodSignature *sig = [manager methodSignatureForSelector:sel];
+    if (!sig || sig.numberOfArguments != 4 || sig.methodReturnType[0] != '@' ||
+        [sig getArgumentTypeAtIndex:2][0] != '@' ||
+        !strchr("qQ", [sig getArgumentTypeAtIndex:3][0])) {
+        YSLog(@"revoke GetMsg signature mismatch");
+        return nil;
+    }
     @try {
-        NSString *summary = YSRevokeSummary(arg);
-        YSLog(@"revoke intercepted argClass=%@ summary=%@ antiRevoke=%d",
-              arg ? NSStringFromClass([arg class]) : @"(nil)", summary,
-              YSPreferences.antiRevoke);
-        if (YSPreferences.antiRevoke) {
-            YSAddRecord(@"revoke", @"拦截一次撤回", summary);
-            YSShowToast([NSString stringWithFormat:@"已拦截撤回：%@", summary]);
-            return; // 不调用原方法，原消息保留
+        NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+        inv.target = manager;
+        inv.selector = sel;
+        [inv setArgument:&session atIndex:2];
+        [inv setArgument:&messageID atIndex:3];
+        [inv invoke];
+        __unsafe_unretained id result = nil;
+        [inv getReturnValue:&result];
+        return result;
+    } @catch (__unused NSException *e) { return nil; }
+}
+
+static id YSPeerMessage(id manager, id arg, NSDictionary *info, NSString *account) {
+    NSString *session = info[@"session"];
+    if (!account.length || !session.length || [session isEqual:account]) return nil;
+    if ([YSSafeString(arg, @"m_nsFromUsr") isEqual:account] ||
+        [YSSafeString(arg, @"m_nsRealChatUsr") isEqual:account]) return nil;
+    id original = YSOriginalMessage(manager, session, info[@"newmsgid"]);
+    if (!original) return nil;
+    if (![YSRepeatSession(original, account) isEqual:session]) return nil;
+    NSString *from = YSSafeString(original, @"m_nsFromUsr");
+    NSString *real = YSSafeString(original, @"m_nsRealChatUsr");
+    if ([from isEqual:account] || [real isEqual:account]) return nil;
+    NSString *sender = ([from isEqual:session] &&
+        [session hasSuffix:@"@chatroom"]) ? real : from;
+    if (!sender.length || [sender hasSuffix:@"@chatroom"]) return nil;
+    return original;
+}
+
+static NSString *YSRevokeContent(id original) {
+    NSInteger type = YSSafeInt(original, @"m_uiMessageType");
+    switch (type) {
+        case 1: {
+            NSString *text = YSSafeString(original, @"m_nsContent") ?: @"";
+            // 群聊文本带发送者前缀，剥掉
+            NSRange colon = [text rangeOfString:@":\n"];
+            if (colon.location != NSNotFound && colon.location < 64)
+                text = [text substringFromIndex:NSMaxRange(colon)];
+            return text.length ? YSTruncate(text, 60) : @"[空文字]";
         }
-    } @catch (__unused NSException *e) {}
-    if (original) original(self, _cmd, arg);
+        case 3: return @"[图片]";
+        case 34: return @"[语音]";
+        case 42: return @"[名片]";
+        case 43: case 62: return @"[视频]";
+        case 47: return @"[表情]";
+        case 48: return @"[位置]";
+        case 49: return @"[链接/文件/小程序]";
+        default: return original ? @"[其他消息]" : @"[未能读取原消息]";
+    }
+}
+
+static BOOL YSInsertRevokeNotice(id manager, NSDictionary *info,
+                                 NSString *own, NSString *summary) {
+    NSString *session = info[@"session"];
+    if (!manager || !session.length) return NO;
+    @try {
+        id wrap = YSNewMessage(10000);
+        if (!wrap) return NO;
+        NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+        fmt.dateFormat = @"HH:mm:ss";
+        NSString *text = [NSString stringWithFormat:@"%@\n%@",
+            [fmt stringFromDate:[NSDate date]], summary];
+        [wrap setValue:text forKey:@"m_nsContent"];
+        [wrap setValue:session forKey:@"m_nsFromUsr"];
+        [wrap setValue:own ?: @"" forKey:@"m_nsToUsr"];
+        [wrap setValue:@((uint32_t)NSDate.date.timeIntervalSince1970)
+                forKey:@"m_uiCreateTime"];
+        BOOL ok = YSPerform(manager, @"AddLocalMsg:MsgWrap:", @[session, wrap]);
+        YSLog(@"revoke notice AddLocalMsg ok=%d session=%@", ok, session);
+        return ok;
+    } @catch (__unused NSException *e) { return NO; }
+}
+
+static void YSNotifyRevoke(id manager, id original, NSDictionary *info,
+                           NSString *account) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static NSMutableOrderedSet *shown;
+        if (!shown) shown = [NSMutableOrderedSet new];
+        NSString *key = [NSString stringWithFormat:@"%@|%@|%@",
+            account, info[@"session"], info[@"newmsgid"]];
+        if ([shown containsObject:key]) return;
+        NSString *summary = [NSString stringWithFormat:
+            @"对方撤回了一条消息，已保留：%@", YSRevokeContent(original)];
+        YSAddRecord(@"revoke", @"拦截一次撤回", summary);
+        BOOL inserted = YSInsertRevokeNotice(manager, info, account, summary);
+        if (!inserted) YSShowToast(summary);
+        if (shown.count >= 128) [shown removeObjectAtIndex:0];
+        [shown addObject:key];
+        YSLog(@"revoke notified inserted=%d summary=%@", inserted, summary);
+    });
+}
+
+static BOOL YSProtectRevoke(id arg, id fallbackManager) {
+    if (!YSPreferences.antiRevoke) return NO;
+    @try {
+        NSDictionary *info = YSRevokeInfo(arg);
+        NSString *account = YSActiveAccount();
+        id manager = YSService(@"CMessageMgr") ?: fallbackManager;
+        YSLog(@"revoke check argClass=%@ info=%@ account=%@ mgr=%@",
+              arg ? NSStringFromClass([arg class]) : @"(nil)", info,
+              account.length ? @"ok" : @"(empty)",
+              manager ? NSStringFromClass([manager class]) : @"(nil)");
+        if (!info || !account.length) return NO;
+        id original = YSPeerMessage(manager, arg, info, account);
+        YSLog(@"revoke peer original=%@ type=%ld",
+              original ? NSStringFromClass([original class]) : @"(nil)",
+              (long)YSSafeInt(original, @"m_uiMessageType"));
+        if (!original) return NO;
+        YSNotifyRevoke(manager, original, info, account);
+        return YES; // 调用方不调原方法，原消息保留
+    } @catch (NSException *e) {
+        YSLog(@"revoke protect exception %@", e.reason);
+        return NO;
+    }
 }
 
 static void YSRevokeMgr(id self, SEL _cmd, id arg) {
-    YSHandleRevoke(self, _cmd, arg, YSOrigRevokeMgr);
+    if (!YSProtectRevoke(arg, YSMessageManager) && YSOrigRevokeMgr)
+        YSOrigRevokeMgr(self, _cmd, arg);
 }
 static void YSRevokeLegacy(id self, SEL _cmd, id arg) {
-    YSHandleRevoke(self, _cmd, arg, YSOrigRevokeLegacy);
+    if (!YSProtectRevoke(arg, self) && YSOrigRevokeLegacy)
+        YSOrigRevokeLegacy(self, _cmd, arg);
 }
 
 #pragma mark - 退群监控

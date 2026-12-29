@@ -452,8 +452,10 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                         id firstItem = [[draft valueForKey:@"itemAry"] firstObject];
                         for (NSString *key in @[@"videoPath", @"moviePath",
                                                 @"videoDraftPath"]) {
-                            @try { [firstItem setValue:draftPath forKey:key]; }
-                            @catch (__unused NSException *e) {}
+                            @try {
+                                [firstItem setValue:draftPath.lastPathComponent
+                                             forKey:key];
+                            } @catch (__unused NSException *e) {}
                         }
                         if (self.moment.fallbackImages.firstObject) {
                             @try {

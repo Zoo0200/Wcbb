@@ -29,23 +29,6 @@
         : nil;
 }
 
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    CGFloat top = self.view.safeAreaInsets.top;
-    UINavigationController *nav = self.navigationController;
-    if (nav && !nav.navigationBarHidden && nav.navigationBar.superview) {
-        CGRect navFrame = [self.view convertRect:nav.navigationBar.frame
-                                        fromView:nav.navigationBar.superview];
-        top = MAX(top, CGRectGetMaxY(navFrame));
-    }
-    if (top < 0) top = 0;
-    UIEdgeInsets inset = self.tableView.contentInset;
-    if (fabs(inset.top - top) > 0.5) {
-        inset.top = top;
-        self.tableView.contentInset = inset;
-        self.tableView.scrollIndicatorInsets = inset;
-    }
-}
 
 - (void)close {
     [self dismissViewControllerAnimated:YES completion:nil];

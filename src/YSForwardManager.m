@@ -384,6 +384,32 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
             if (draftClass && [cls instancesRespondToSelector:initSightSel]) {
                 @try {
                     id draft = nil;
+                    @try {
+                        Class itemCls = NSClassFromString(@"SightDraftItem");
+                        SEL subSel = NSSelectorFromString(
+                            @"draftItemWithThumbImg:andPath:inSubScene:");
+                        if ([itemCls respondsToSelector:subSel]) {
+                            id item = ((id (*)(id, SEL, id, id, unsigned int))objc_msgSend)(
+                                itemCls, subSel,
+                                self.moment.fallbackImages.firstObject,
+                                videoPath, 0);
+                            if (item) {
+                                draft = [[draftClass alloc] init];
+                                SEL addSel = NSSelectorFromString(@"addItem:");
+                                if ([draft respondsToSelector:addSel]) {
+                                    ((void (*)(id, SEL, id))objc_msgSend)(
+                                        draft, addSel, item);
+                                } else {
+                                    [draft setValue:[NSMutableArray arrayWithObject:item]
+                                             forKey:@"itemAry"];
+                                }
+                                YSLog(@"draft inSubScene addItem ok");
+                            }
+                        }
+                    } @catch (NSException *e) {
+                        YSLog(@"inSubScene exception %@", e.reason);
+                        draft = nil;
+                    }
                     SEL urlFactory = NSSelectorFromString(@"draftWithVideoURL:");
                     SEL pathFactory = NSSelectorFromString(@"draftWithVideoPath:");
                     if ([draftClass respondsToSelector:urlFactory]) {

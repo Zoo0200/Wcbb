@@ -271,7 +271,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.9.1", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.9.2", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -295,7 +295,7 @@ static void YSReapplyMenuLayout(UIView *candidate) {
     UIButton *button = [candidate viewWithTag:9912];
     UIView *line = [candidate viewWithTag:9911];
     if (!button) return;
-    CGFloat addWidth = 58;
+    CGFloat addWidth = 76;
     __weak UIView *weakCandidate = candidate;
     __weak UIButton *weakButton = button;
     __weak UIView *weakLine = line;
@@ -342,7 +342,7 @@ static void YSFixMenuLayoutNow(UIView *candidate) {
     if (!candidate || YSMenuFixing) return;
     UIButton *button = [candidate viewWithTag:9912];
     if (!button || button.superview != candidate) return;
-    CGFloat addWidth = 58;
+    CGFloat addWidth = 76;
     CGFloat orig = [objc_getAssociatedObject(candidate, kYSMenuOrigWidthKey) doubleValue];
     if (orig <= 0) return;
     UIView *parent0 = candidate.superview;
@@ -458,7 +458,7 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
     for (UIView *sub in [candidate.subviews copy]) {
         if (sub.tag == 9911 || sub.tag == 9912) [sub removeFromSuperview];
     }
-    CGFloat addWidth = 58;
+    CGFloat addWidth = 76;
     objc_setAssociatedObject(candidate, kYSMenuOrigWidthKey,
                              @(candidate.frame.size.width),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);

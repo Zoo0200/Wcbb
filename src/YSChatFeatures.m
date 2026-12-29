@@ -214,6 +214,7 @@ static __weak id YSMessageManager;
 #pragma mark - 新消息（缓存 + 红包记录）
 
 static BOOL YSProtectRevoke(id arg, id fallbackManager);
+static void YSObserveGroupMessage(id wrap);
 static void YSAddMsg(id self, SEL _cmd, id arg1, id arg2) {
     YSMessageManager = self;
     @try {
@@ -229,6 +230,7 @@ static void YSAddMsg(id self, SEL _cmd, id arg1, id arg2) {
             }
             YSCacheWrap(wrap);
             YSCheckPayment(wrap);
+            YSObserveGroupMessage(wrap);
         }
     } @catch (__unused NSException *e) {}
     if (YSOrigAddMsg) YSOrigAddMsg(self, _cmd, arg1, arg2);
@@ -411,40 +413,257 @@ static void YSRevokeLegacy(id self, SEL _cmd, id arg) {
         YSOrigRevokeLegacy(self, _cmd, arg);
 }
 
-#pragma mark - 退群监控
+#pragma mark - 退群监控（按 chunqing-ios 调用路径：成员名单快照持久化对比 ->
+// setter/CGroupMgr 写入后延迟 1s 重读 contact -> 群消息到达时节流复查 ->
+// 本地 type=10000 系统提示插入群聊，失败 toast 兜底）
 
-static NSSet<NSString *> *YSMemberSet(id value) {
-    if ([value isKindOfClass:[NSArray class]]) {
-        return [NSSet setWithArray:value];
+static id YSDeclaredValue(id obj, NSString *key);
+static id YSCallObject(id target, NSString *name, NSArray *args);
+static BOOL YSLookingUpContact; // 仅主线程
+
+static id YSContactFor(NSString *identifier) {
+    if (!identifier.length) return nil;
+    BOOL main = NSThread.isMainThread, outer = YSLookingUpContact;
+    if (main) YSLookingUpContact = YES;
+    id contact = YSCallObject(YSService(@"CContactMgr"),
+                              @"getContactByName:", @[identifier]);
+    if (main) YSLookingUpContact = outer;
+    return contact;
+}
+
+static NSString *YSContactDisplayName(NSString *identifier) {
+    id contact = YSContactFor(identifier);
+    NSString *name = YSSafeString(contact, @"m_nsRemark");
+    if (!name.length)
+        name = YSCallObject(contact, @"getContactDisplayName", @[]);
+    if (![name isKindOfClass:[NSString class]] || !name.length)
+        name = YSSafeString(contact, @"m_nsNickName");
+    return name.length ? name : (identifier ?: @"");
+}
+
+// 名单格式：分号分隔字符串（也兼容数组/集合），去空白、去重、限长
+static NSArray<NSString *> *YSParseMemberList(id value) {
+    NSArray *parts = nil;
+    if ([value isKindOfClass:[NSString class]])
+        parts = [value componentsSeparatedByString:@";"];
+    else if ([value isKindOfClass:[NSArray class]])
+        parts = value;
+    else if ([value isKindOfClass:[NSSet class]] ||
+             [value isKindOfClass:[NSOrderedSet class]])
+        parts = [value allObjects];
+    NSMutableOrderedSet *members = [NSMutableOrderedSet orderedSet];
+    for (id part in parts) {
+        if (![part isKindOfClass:[NSString class]]) continue;
+        NSString *name = [part stringByTrimmingCharactersInSet:
+            NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (name.length && name.length <= 128) [members addObject:name];
     }
-    if ([value isKindOfClass:[NSString class]] && [value length]) {
-        NSArray *parts = [value componentsSeparatedByString:@";"];
-        return [NSSet setWithArray:parts];
+    return members.array;
+}
+
+static NSString *YSMemberSnapshotPath(void) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return [docs stringByAppendingPathComponent:@"YSGroupMembers.plist"];
+}
+
+// 快照：{账号: {群: [成员]}}，仅主线程访问
+static NSMutableDictionary *YSMemberSnapshots(NSString *account) {
+    static NSMutableDictionary *all;
+    static NSString *loadedAccount;
+    if (!all) {
+        NSDictionary *stored = [NSDictionary
+            dictionaryWithContentsOfFile:YSMemberSnapshotPath()];
+        all = stored ? [stored mutableCopy] : [NSMutableDictionary dictionary];
     }
-    return [NSSet set];
+    if (![loadedAccount isEqual:account]) loadedAccount = [account copy];
+    NSMutableDictionary *mine = all[account];
+    if (![mine isKindOfClass:[NSMutableDictionary class]]) {
+        mine = [all[account] isKindOfClass:[NSDictionary class]]
+            ? [all[account] mutableCopy] : [NSMutableDictionary dictionary];
+        all[account] = mine;
+    }
+    return mine;
+}
+
+static void YSSaveMemberSnapshots(NSString *account) {
+    static BOOL pending;
+    if (pending) return;
+    pending = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
+                   dispatch_get_main_queue(), ^{
+        pending = NO;
+        NSDictionary *stored = [NSDictionary
+            dictionaryWithContentsOfFile:YSMemberSnapshotPath()];
+        NSMutableDictionary *all = stored ? [stored mutableCopy]
+                                          : [NSMutableDictionary dictionary];
+        all[account] = [YSMemberSnapshots(account) copy];
+        BOOL ok = [all writeToFile:YSMemberSnapshotPath() atomically:YES];
+        YSLog(@"quit snapshot saved ok=%d groups=%lu", ok,
+              (unsigned long)[YSMemberSnapshots(account) count]);
+    });
+}
+
+static BOOL YSInsertGroupNotice(NSString *group, NSString *text,
+                                NSString *account) {
+    id manager = YSService(@"CMessageMgr") ?: YSMessageManager;
+    if (!manager || !group.length || !text.length || !account.length)
+        return NO;
+    @try {
+        id wrap = YSNewMessage(10000);
+        if (!wrap) return NO;
+        NSString *escaped = [[[text
+            stringByReplacingOccurrencesOfString:@"&" withString:@"&amp;"]
+            stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"]
+            stringByReplacingOccurrencesOfString:@">" withString:@"&gt;"];
+        [wrap setValue:escaped forKey:@"m_nsContent"];
+        [wrap setValue:group forKey:@"m_nsFromUsr"];
+        [wrap setValue:account forKey:@"m_nsToUsr"];
+        [wrap setValue:@((uint32_t)NSDate.date.timeIntervalSince1970)
+                forKey:@"m_uiCreateTime"];
+        BOOL ok = YSPerform(manager, @"AddLocalMsg:MsgWrap:", @[group, wrap]);
+        YSLog(@"quit notice AddLocalMsg ok=%d group=%@", ok, group);
+        return ok;
+    } @catch (__unused NSException *e) { return NO; }
+}
+
+// 对比快照，返回退群者（不含自己，最多 10）；部分加载的残缺名单不误报
+static NSArray<NSString *> *YSRecordMembers(NSString *account,
+                                            NSString *group, id list) {
+    NSArray<NSString *> *members = YSParseMemberList(list);
+    if (!members.count) return @[];
+    NSMutableDictionary *snapshots = YSMemberSnapshots(account);
+    NSArray *before = YSParseMemberList(snapshots[group]);
+    if ([before isEqual:members]) return @[];
+    if (before.count && (members.count * 2 < before.count ||
+        ([before containsObject:account] &&
+         ![members containsObject:account]))) {
+        YSLog(@"quit partial list ignored group=%@ before=%lu now=%lu",
+              group, (unsigned long)before.count,
+              (unsigned long)members.count);
+        return @[];
+    }
+    snapshots[group] = members;
+    YSSaveMemberSnapshots(account);
+    YSLog(@"quit members group=%@ before=%lu now=%lu", group,
+          (unsigned long)before.count, (unsigned long)members.count);
+    if (!before.count) return @[]; // 首次只建快照
+    NSSet *remaining = [NSSet setWithArray:members];
+    NSMutableArray *departed = [NSMutableArray array];
+    for (NSString *member in before)
+        if (![remaining containsObject:member] &&
+            ![member isEqual:account])
+            [departed addObject:member];
+    if (departed.count * 2 > before.count) {
+        YSLog(@"quit mass departure ignored group=%@ departed=%lu",
+              group, (unsigned long)departed.count);
+        return @[];
+    }
+    return [departed subarrayWithRange:
+        NSMakeRange(0, MIN(departed.count, (NSUInteger)10))];
+}
+
+static void YSCheckGroupMembers(NSString *group, BOOL force) {
+    if (![group hasSuffix:@"@chatroom"] || !YSPreferences.quitMonitor)
+        return;
+    NSString *account = YSActiveAccount();
+    if (!account.length) return;
+    static NSMutableDictionary<NSString *, NSNumber *> *lastCheck;
+    static NSString *lastAccount;
+    if (![lastAccount isEqual:account]) {
+        lastAccount = [account copy];
+        lastCheck = nil;
+    }
+    if (!lastCheck) lastCheck = [NSMutableDictionary dictionary];
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (!force && lastCheck[group] &&
+        now - lastCheck[group].doubleValue < 15) return;
+    if (lastCheck.count >= 512) [lastCheck removeAllObjects];
+    lastCheck[group] = @(now);
+    id list = YSDeclaredValue(YSContactFor(group), @"m_nsChatRoomMemList");
+    if (![list conformsToProtocol:@protocol(NSCopying)]) {
+        YSLog(@"quit check no member list group=%@ listClass=%@", group,
+              list ? NSStringFromClass([list class]) : @"(nil)");
+        return;
+    }
+    NSArray<NSString *> *departed =
+        YSRecordMembers(account, group, [list copy]);
+    for (NSString *member in departed) {
+        NSString *name = YSContactDisplayName(member);
+        NSString *text = [NSString stringWithFormat:
+            @"「%@」已不在群聊中（退出或被移出）", name];
+        YSAddRecord(@"quit", text, group);
+        if (!YSInsertGroupNotice(group, text, account))
+            YSShowToast(text);
+        YSLog(@"quit detected group=%@ member=%@ name=%@", group, member,
+              name);
+    }
+}
+
+// setter 写入后名单/用户名可能还没填好，收集 1 秒再统一检查
+static void YSCheckMembersSoon(id contact) {
+    static NSHashTable *pending;
+    static BOOL scheduled;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!pending)
+            pending = [NSHashTable hashTableWithOptions:
+                NSPointerFunctionsWeakMemory |
+                NSPointerFunctionsObjectPointerPersonality];
+        [pending addObject:contact];
+        if (scheduled) return;
+        scheduled = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+                       dispatch_get_main_queue(), ^{
+            NSArray *items = pending.allObjects;
+            [pending removeAllObjects];
+            scheduled = NO;
+            NSMutableSet *seen = [NSMutableSet set];
+            for (id item in items) {
+                NSString *group = [item isKindOfClass:[NSString class]]
+                    ? item : YSSafeString(item, @"m_nsUsrName");
+                if (![group hasSuffix:@"@chatroom"] ||
+                    [seen containsObject:group]) continue;
+                [seen addObject:group];
+                YSCheckGroupMembers(group, YES);
+            }
+        });
+    });
 }
 
 static void YSSetMemList(id self, SEL _cmd, id newValue) {
-    @try {
-        if (YSPreferences.quitMonitor) {
-            NSSet *oldSet = YSMemberSet(YSSafeValue(self, @"m_nsChatRoomMemList"));
-            NSSet *newSet = YSMemberSet(newValue);
-            if (oldSet.count && newSet.count && newSet.count < oldSet.count) {
-                NSMutableSet *left = [oldSet mutableCopy];
-                [left minusSet:newSet];
-                NSString *room = YSSafeString(self, @"m_nsUsrName")
-                    ?: YSSafeString(self, @"m_nsNickName") ?: @"群聊";
-                for (NSString *member in left) {
-                    if (!member.length) continue;
-                    YSAddRecord(@"quit",
-                        [NSString stringWithFormat:@"%@ 退出了 %@", member, room], @"");
-                    YSShowToast([NSString stringWithFormat:@"%@ 退出了群聊", member]);
-                    YSLog(@"quit detected room=%@ member=%@", room, member);
-                }
-            }
-        }
-    } @catch (__unused NSException *e) {}
     if (YSOrigSetMemList) YSOrigSetMemList(self, _cmd, newValue);
+    @try {
+        if (![newValue isKindOfClass:[NSString class]] ||
+            ![(NSString *)newValue length]) return;
+        if (!YSPreferences.quitMonitor ||
+            (NSThread.isMainThread && YSLookingUpContact)) return;
+        YSCheckMembersSoon(self);
+    } @catch (__unused NSException *e) {}
+}
+
+typedef void (*YSGroupMgrIMP)(id, SEL, id, id, BOOL);
+static YSGroupMgrIMP YSOrigGroupMgrSet = NULL;
+static void YSGroupMgrSet(id self, SEL _cmd, id contact, id list,
+                          BOOL notify) {
+    if (YSOrigGroupMgrSet)
+        YSOrigGroupMgrSet(self, _cmd, contact, list, notify);
+    @try {
+        if (contact && YSPreferences.quitMonitor)
+            YSCheckMembersSoon(contact);
+    } @catch (__unused NSException *e) {}
+}
+
+// 群消息到达时节流复查（名单变化不一定走 setter）
+static void YSObserveGroupMessage(id wrap) {
+    if (!wrap || !YSPreferences.quitMonitor) return;
+    NSString *from = YSSafeString(wrap, @"m_nsFromUsr");
+    NSString *to = YSSafeString(wrap, @"m_nsToUsr");
+    NSString *group = [from hasSuffix:@"@chatroom"] ? from : to;
+    if (![group hasSuffix:@"@chatroom"]) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try { YSCheckGroupMembers(group, NO); }
+        @catch (__unused NSException *e) {}
+    });
 }
 
 #pragma mark - 长按菜单：复读 / 语音转发
@@ -1280,6 +1499,10 @@ void YSInstallChatFeatures(void) {
     if (!YSOrigSetMemList)
         YSHook(NSClassFromString(@"CContact"), @"setM_nsChatRoomMemList:",
                (IMP)YSSetMemList, (IMP *)&YSOrigSetMemList);
+    if (!YSOrigGroupMgrSet)
+        YSHook(NSClassFromString(@"CGroupMgr"),
+               @"setContact:chatRoomMemList:isNotify:",
+               (IMP)YSGroupMgrSet, (IMP *)&YSOrigGroupMgrSet);
     if (!YSOrigMenuItemsBase)
         YSHook(NSClassFromString(@"BaseMessageCellView"), @"operationMenuItems",
                (IMP)YSMenuItemsBase, (IMP *)&YSOrigMenuItemsBase);
@@ -1292,9 +1515,10 @@ void YSInstallChatFeatures(void) {
     if (!YSOrigShowMenu)
         YSHook(NSClassFromString(@"MMRichTextCoverView"), @"showMenuWithItems:",
                (IMP)YSShowMenu, (IMP *)&YSOrigShowMenu);
-    YSLog(@"chat hooks add=%d revoke=%d legacy=%d mem=%d menuBase=%d menuText=%d menuVoice=%d",
+    YSLog(@"chat hooks add=%d revoke=%d legacy=%d mem=%d groupMgr=%d menuBase=%d menuText=%d menuVoice=%d",
           YSOrigAddMsg != NULL, YSOrigRevokeMgr != NULL,
           YSOrigRevokeLegacy != NULL, YSOrigSetMemList != NULL,
+          YSOrigGroupMgrSet != NULL,
           YSOrigMenuItemsBase != NULL, YSOrigMenuItemsText != NULL,
           YSOrigMenuItemsVoice != NULL);
 }

@@ -14,19 +14,19 @@
 
 ## 编译
 
-没 Mac：推到 GitHub，Actions 页运行 **Build dylib**，下载 `libWcbb`。
+没 Mac：推到 GitHub，Actions 页运行 **Build dylib**，下载 `Wcbb`。
 
 有 Mac：
 
 ```sh
-make        # 产物 build/libWcbb.dylib
+make        # 产物 build/Wcbb.dylib
 ```
 
 ## 注入（概要）
 
 1. 准备脱壳的微信 8.0.81 IPA（自己从已购/已装版本导出，不要用来源不明的包）
-2. 把 `libWcbb.dylib` 放进 `Payload/WeChat.app/Frameworks/`
-3. 给主二进制加加载命令指向 `@executable_path/Frameworks/libWcbb.dylib`
+2. 把 `Wcbb.dylib` 放进 `Payload/WeChat.app/Frameworks/`
+3. 给主二进制加加载命令指向 `@executable_path/Frameworks/Wcbb.dylib`
    （insert_dylib / optool / Azule 等工具均可）
 4. 用自己的证书重签整个 IPA 后安装（和自签 App 同一套流程，免费证书 7 天续签）
 

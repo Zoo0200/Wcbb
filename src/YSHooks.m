@@ -271,7 +271,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"2.0.5", [YSSettingsViewController class]);
+        @"朋友圈转发", @"2.0.6", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -595,6 +595,8 @@ static void YSViewDidAppear(id self, SEL _cmd, BOOL animated) {
     }
 }
 
+static BOOL YSSightValid(id self, SEL _cmd) { return YES; }
+
 __attribute__((constructor))
 static void YSForwardInit(void) {
     // 重签/多开版微信的 Bundle ID 常被改掉，不能只认 com.tencent.xin，
@@ -608,6 +610,14 @@ static void YSForwardInit(void) {
     YSLog(@"init bundleID=%@ looksLikeWeChat=%d", bundleID, looksLikeWeChat);
 
     dispatch_async(dispatch_get_main_queue(), ^{
+        Class sightCls = NSClassFromString(@"SightDraft");
+        Method validM = sightCls
+            ? class_getInstanceMethod(sightCls,
+                  NSSelectorFromString(@"isSightResourceValid")) : NULL;
+        if (validM) {
+            method_setImplementation(validM, (IMP)YSSightValid);
+            YSLog(@"isSightResourceValid swizzled");
+        }
         Class cls = [UIViewController class];
         Method method = class_getInstanceMethod(cls, @selector(viewDidAppear:));
         if (!method) return;

@@ -434,8 +434,30 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     @try { [draft setValue:videoPath forKey:@"mj_originVideoFilePath"]; }
                     @catch (__unused NSException *e) {}
                     }
+                    // MMImage 路线：封面图 + videoPath
+                    @try {
+                        Class mmImageCls = NSClassFromString(@"MMImage");
+                        UIImage *thumb = self.moment.fallbackImages.firstObject;
+                        if (mmImageCls && thumb) {
+                            id mmImage = ((id (*)(id, SEL, id))objc_msgSend)(
+                                [mmImageCls alloc],
+                                NSSelectorFromString(@"initWithImage:"), thumb);
+                            [mmImage setValue:videoPath forKey:@"videoPath"];
+                            SEL imgSel = NSSelectorFromString(
+                                @"initWithImages:contacts:");
+                            if ([cls instancesRespondToSelector:imgSel]) {
+                                compose = ((id (*)(id, SEL, id, id))objc_msgSend)(
+                                    [cls alloc], imgSel, @[mmImage], nil);
+                                YSLog(@"compose MMImage video ok=%d",
+                                      compose != nil);
+                            }
+                        }
+                    } @catch (NSException *e) {
+                        YSLog(@"MMImage video exception %@", e.reason);
+                        compose = nil;
+                    }
                     SEL videoSel = NSSelectorFromString(@"initWithVideoPath:");
-                    if ([cls instancesRespondToSelector:videoSel]) {
+                    if (!compose && [cls instancesRespondToSelector:videoSel]) {
                         compose = ((id (*)(id, SEL, id))objc_msgSend)(
                             [cls alloc], videoSel, videoPath);
                         YSLog(@"compose initWithVideoPath ok=%d", compose != nil);

@@ -522,6 +522,19 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                         compose = ((id (*)(id, SEL, id))objc_msgSend)(
                             [cls alloc], initSightSel, draft);
                     }
+                    @try {
+                        Class taskCls = NSClassFromString(
+                            @"WCSightVideoCompositeTask");
+                        id task = [[taskCls alloc] init];
+                        SEL setupSel = NSSelectorFromString(@"setupSightDraft:");
+                        if ([task respondsToSelector:setupSel]) {
+                            ((void (*)(id, SEL, id))objc_msgSend)(task, setupSel, draft);
+                            YSLog(@"composite setupSightDraft called");
+                        }
+                        [draft setValue:task forKey:@"cachedSightCompositeTask"];
+                    } @catch (NSException *e) {
+                        YSLog(@"composite exception %@", e.reason);
+                    }
                     for (NSString *selName in @[@"persistDraft", @"saveDraft"]) {
                         SEL sel = NSSelectorFromString(selName);
                         if ([draft respondsToSelector:sel]) {

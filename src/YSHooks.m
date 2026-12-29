@@ -6,6 +6,7 @@
 #import "YSLog.h"
 #import "YSForwardManager.h"
 #import "YSSettingsViewController.h"
+#import "YSChatFeatures.h"
 
 static BOOL YSLoadAlertShown = NO;
 static BOOL YSRegisteredToWCPlugins = NO;
@@ -271,7 +272,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"2.1.7", [YSSettingsViewController class]);
+        @"朋友圈转发", @"2.2.0", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -610,6 +611,7 @@ static void YSForwardInit(void) {
     YSLog(@"init bundleID=%@ looksLikeWeChat=%d", bundleID, looksLikeWeChat);
 
     dispatch_async(dispatch_get_main_queue(), ^{
+        YSInstallChatFeatures();
         Class sightCls = NSClassFromString(@"SightDraft");
         Method validM = sightCls
             ? class_getInstanceMethod(sightCls,

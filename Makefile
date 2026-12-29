@@ -9,11 +9,11 @@ MIN_IOS := 14.0
 CFLAGS := -target arm64-apple-ios$(MIN_IOS) -isysroot $(SDK) \
           -fobjc-arc -O2 -Wall -Wno-unused-function
 LDFLAGS := -dynamiclib -target arm64-apple-ios$(MIN_IOS) -isysroot $(SDK) \
-           -framework UIKit -framework Foundation -framework Photos -framework CoreGraphics \
+           -framework UIKit -framework Foundation -framework Photos -framework CoreGraphics -framework UniformTypeIdentifiers \
            -install_name @executable_path/Frameworks/libYSForward.dylib
 
 SOURCES := src/YSLog.m src/YSPreferences.m src/YSSettingsViewController.m \
-           src/YSForwardManager.m src/YSHooks.m
+           src/YSForwardManager.m src/YSChatFeatures.m src/YSHooks.m
 OBJECTS := $(SOURCES:src/%.m=build/%.o)
 
 all: build/libYSForward.dylib

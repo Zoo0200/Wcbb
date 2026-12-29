@@ -1,0 +1,518 @@
+#import "YSChatFeatures.h"
+#import "YSPreferences.h"
+#import "YSLog.h"
+#import <objc/runtime.h>
+#import <objc/message.h>
+
+// 接口名参考公开仓库 cpdd18/chunqing-ios 的自检清单（只取类名/方法名思路，
+// 实现为本插件自写）：MessageRevokeMgr onRevokeMsg:、CMessageMgr
+// AsyncOnAddMsg:MsgWrap:、BaseMessageCellView operationMenuItems、MMMenuItem
+// initWithTitle:、ForwardMessageLogicController forwardNoConfirmForMsgList:toContacts:、
+// CContact setM_nsChatRoomMemList:、聊天页 AsyncSendMessage: 系列。
+
+#pragma mark - 记录存储
+
+static NSString *YSRecordsPath(void) {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return [docs stringByAppendingPathComponent:@"YSRecords.plist"];
+}
+
+static NSMutableDictionary *YSLoadRecords(void) {
+    NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:YSRecordsPath()];
+    return dict ? [dict mutableCopy] : [NSMutableDictionary dictionary];
+}
+
+static void YSAddRecord(NSString *type, NSString *title, NSString *detail) {
+    @try {
+        NSMutableDictionary *all = YSLoadRecords();
+        NSMutableArray *list = [all[type] mutableCopy] ?: [NSMutableArray array];
+        NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+        fmt.dateFormat = @"MM-dd HH:mm";
+        [list insertObject:@{
+            @"time" : [fmt stringFromDate:[NSDate date]],
+            @"title" : title ?: @"",
+            @"detail" : detail ?: @"",
+        } atIndex:0];
+        while (list.count > 200) [list removeLastObject];
+        all[type] = list;
+        [all writeToFile:YSRecordsPath() atomically:YES];
+    } @catch (__unused NSException *e) {}
+}
+
+NSArray<NSDictionary *> *YSRecordsForType(NSString *type) {
+    NSArray *list = YSLoadRecords()[type];
+    return [list isKindOfClass:[NSArray class]] ? list : @[];
+}
+
+void YSClearRecordsForType(NSString *type) {
+    NSMutableDictionary *all = YSLoadRecords();
+    [all removeObjectForKey:type];
+    [all writeToFile:YSRecordsPath() atomically:YES];
+}
+
+#pragma mark - Toast
+
+void YSShowToast(NSString *text) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *window = nil;
+        for (UIWindowScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (scene.activationState == UISceneActivationStateForegroundActive) {
+                window = scene.windows.firstObject;
+                break;
+            }
+        }
+        if (!window) window = UIApplication.sharedApplication.windows.firstObject;
+        if (!window) return;
+        UILabel *label = [[UILabel alloc] init];
+        label.text = text;
+        label.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+        label.textColor = UIColor.whiteColor;
+        label.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.75];
+        label.textAlignment = NSTextAlignmentCenter;
+        label.numberOfLines = 2;
+        label.layer.cornerRadius = 18;
+        label.layer.masksToBounds = YES;
+        CGFloat width = MIN(window.bounds.size.width - 48, 340);
+        label.frame = CGRectMake((window.bounds.size.width - width) / 2,
+                                 window.safeAreaInsets.top + 12, width, 44);
+        label.alpha = 0;
+        [window addSubview:label];
+        [UIView animateWithDuration:0.25 animations:^{ label.alpha = 1; }
+            completion:^(__unused BOOL f) {
+                [UIView animateWithDuration:0.3 delay:2.2 options:0
+                    animations:^{ label.alpha = 0; }
+                    completion:^(__unused BOOL f2) { [label removeFromSuperview]; }];
+            }];
+    });
+}
+
+#pragma mark - 安全取值
+
+static id YSSafeValue(id obj, NSString *key) {
+    if (!obj || !key) return nil;
+    @try { return [obj valueForKey:key]; } @catch (__unused NSException *e) {
+        return nil;
+    }
+}
+
+static NSString *YSSafeString(id obj, NSString *key) {
+    id v = YSSafeValue(obj, key);
+    return [v isKindOfClass:[NSString class]] ? v : nil;
+}
+
+static NSInteger YSSafeInt(id obj, NSString *key) {
+    id v = YSSafeValue(obj, key);
+    return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0;
+}
+
+static NSString *YSTruncate(NSString *s, NSUInteger max) {
+    if (s.length <= max) return s ?: @"";
+    return [[s substringToIndex:max] stringByAppendingString:@"…"];
+}
+
+// 最近消息缓存（防撤回时还原内容）：key=session|msgid 或 session|content 前缀
+static NSMutableDictionary *YSMessageCache(void) {
+    static NSMutableDictionary *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
+    return cache;
+}
+
+static void YSCacheWrap(id wrap) {
+    NSString *from = YSSafeString(wrap, @"m_nsFromUsr");
+    NSString *content = YSSafeString(wrap, @"m_nsContent");
+    NSInteger type = YSSafeInt(wrap, @"m_uiMessageType");
+    if (!from.length || !content.length) return;
+    NSString *summary = type == 1 ? content
+        : [NSString stringWithFormat:@"[消息类型 %ld]", (long)type];
+    NSMutableDictionary *cache = YSMessageCache();
+    cache[from] = summary;
+    id msgId = YSSafeValue(wrap, @"m_n64MesSvrID")
+        ?: YSSafeValue(wrap, @"m_uiMesLocalID");
+    if (msgId) cache[[msgId description]] = summary;
+    if (cache.count > 500) [cache removeAllObjects];
+}
+
+static NSString *YSDescribeWrap(id wrap) {
+    NSString *from = YSSafeString(wrap, @"m_nsFromUsr") ?: @"";
+    NSString *content = YSSafeString(wrap, @"m_nsContent") ?: @"";
+    NSInteger type = YSSafeInt(wrap, @"m_uiMessageType");
+    if (type == 1 && content.length) {
+        return [NSString stringWithFormat:@"%@：%@", from, YSTruncate(content, 60)];
+    }
+    return [NSString stringWithFormat:@"%@ 发来一条消息（类型 %ld）", from, (long)type];
+}
+
+#pragma mark - 红包/收款识别（只记录）
+
+static void YSCheckPayment(id wrap) {
+    if (!YSPreferences.paymentRecord) return;
+    NSString *content = YSSafeString(wrap, @"m_nsContent") ?: @"";
+    NSInteger type = YSSafeInt(wrap, @"m_uiMessageType");
+    NSString *kind = nil;
+    if ([content containsString:@"hongbao"] ||
+        [content containsString:@"<wcpayinfo"] ||
+        [content containsString:@"sendertitle"]) {
+        kind = @"红包";
+    }
+    if ([content containsString:@"<transferid>"] ||
+        [content containsString:@"paysubtype"]) {
+        kind = @"转账/收款";
+    }
+    if (!kind && type == 49 &&
+        (YSSafeValue(wrap, @"m_oWCPayInfoItem") ||
+         YSSafeString(wrap, @"m_nsTransferID").length)) {
+        kind = @"红包/收款";
+    }
+    if (!kind) return;
+    NSString *from = YSSafeString(wrap, @"m_nsFromUsr") ?: @"";
+    YSAddRecord(@"payment", [NSString stringWithFormat:@"%@ · %@", kind, from],
+                YSTruncate(content, 120));
+    YSLog(@"payment recorded kind=%@ from=%@", kind, from);
+}
+
+#pragma mark - Hook 基础设施
+
+typedef void (*YSVoidIMP)(id, SEL, id);
+typedef void (*YSVoid2IMP)(id, SEL, id, id);
+typedef id (*YSIdIMP)(id, SEL);
+
+static YSVoid2IMP YSOrigAddMsg = NULL;
+static YSVoidIMP YSOrigRevokeMgr = NULL;
+static YSVoidIMP YSOrigRevokeLegacy = NULL;
+static YSVoidIMP YSOrigSetMemList = NULL;
+static YSIdIMP YSOrigMenuItemsBase = NULL;
+static YSIdIMP YSOrigMenuItemsText = NULL;
+
+static BOOL YSHook(Class cls, NSString *selName, IMP replacement, IMP *original) {
+    if (!cls) {
+        YSLog(@"chat hook skip, class nil for %@", selName);
+        return NO;
+    }
+    SEL sel = NSSelectorFromString(selName);
+    Method method = class_getInstanceMethod(cls, sel);
+    if (!method) {
+        YSLog(@"chat hook skip, %@ has no %@", NSStringFromClass(cls), selName);
+        return NO;
+    }
+    if (original) *original = method_getImplementation(method);
+    method_setImplementation(method, replacement);
+    YSLog(@"chat hook ok %@ %@", NSStringFromClass(cls), selName);
+    return YES;
+}
+
+#pragma mark - 新消息（缓存 + 红包记录）
+
+static void YSAddMsg(id self, SEL _cmd, id arg1, id arg2) {
+    @try {
+        // AsyncOnAddMsg:MsgWrap: 第二参是 CMessageWrap（也兼容第一参）
+        id wrap = [NSStringFromClass([arg2 class]) containsString:@"MessageWrap"]
+            ? arg2 : arg1;
+        if (wrap) {
+            YSCacheWrap(wrap);
+            YSCheckPayment(wrap);
+        }
+    } @catch (__unused NSException *e) {}
+    if (YSOrigAddMsg) YSOrigAddMsg(self, _cmd, arg1, arg2);
+}
+
+#pragma mark - 防撤回
+
+static NSString *YSRevokeSummary(id arg) {
+    // arg 可能是 CMessageWrap / NSDictionary / XML 字符串，逐一兼容
+    if ([arg isKindOfClass:[NSString class]]) {
+        NSString *xml = arg;
+        NSString *session = nil;
+        NSRange r = [xml rangeOfString:@"<session>"];
+        if (r.location != NSNotFound) {
+            NSString *rest = [xml substringFromIndex:r.location + r.length];
+            NSRange end = [rest rangeOfString:@"</session>"];
+            if (end.location != NSNotFound) session = [rest substringToIndex:end.location];
+        }
+        NSString *cached = session ? YSMessageCache()[session] : nil;
+        return cached
+            ? [NSString stringWithFormat:@"%@：%@", session, YSTruncate(cached, 60)]
+            : YSTruncate(xml, 80);
+    }
+    if ([arg isKindOfClass:[NSDictionary class]]) {
+        NSString *session = arg[@"session"];
+        NSString *cached = session ? YSMessageCache()[session] : nil;
+        return cached
+            ? [NSString stringWithFormat:@"%@：%@", session, YSTruncate(cached, 60)]
+            : YSTruncate([arg description], 80);
+    }
+    if (arg) return YSDescribeWrap(arg);
+    return @"未知消息";
+}
+
+static void YSHandleRevoke(id self, SEL _cmd, id arg, YSVoidIMP original) {
+    @try {
+        NSString *summary = YSRevokeSummary(arg);
+        YSLog(@"revoke intercepted argClass=%@ summary=%@ antiRevoke=%d",
+              arg ? NSStringFromClass([arg class]) : @"(nil)", summary,
+              YSPreferences.antiRevoke);
+        if (YSPreferences.antiRevoke) {
+            YSAddRecord(@"revoke", @"拦截一次撤回", summary);
+            YSShowToast([NSString stringWithFormat:@"已拦截撤回：%@", summary]);
+            return; // 不调用原方法，原消息保留
+        }
+    } @catch (__unused NSException *e) {}
+    if (original) original(self, _cmd, arg);
+}
+
+static void YSRevokeMgr(id self, SEL _cmd, id arg) {
+    YSHandleRevoke(self, _cmd, arg, YSOrigRevokeMgr);
+}
+static void YSRevokeLegacy(id self, SEL _cmd, id arg) {
+    YSHandleRevoke(self, _cmd, arg, YSOrigRevokeLegacy);
+}
+
+#pragma mark - 退群监控
+
+static NSSet<NSString *> *YSMemberSet(id value) {
+    if ([value isKindOfClass:[NSArray class]]) {
+        return [NSSet setWithArray:value];
+    }
+    if ([value isKindOfClass:[NSString class]] && [value length]) {
+        NSArray *parts = [value componentsSeparatedByString:@";"];
+        return [NSSet setWithArray:parts];
+    }
+    return [NSSet set];
+}
+
+static void YSSetMemList(id self, SEL _cmd, id newValue) {
+    @try {
+        if (YSPreferences.quitMonitor) {
+            NSSet *oldSet = YSMemberSet(YSSafeValue(self, @"m_nsChatRoomMemList"));
+            NSSet *newSet = YSMemberSet(newValue);
+            if (oldSet.count && newSet.count && newSet.count < oldSet.count) {
+                NSMutableSet *left = [oldSet mutableCopy];
+                [left minusSet:newSet];
+                NSString *room = YSSafeString(self, @"m_nsUsrName")
+                    ?: YSSafeString(self, @"m_nsNickName") ?: @"群聊";
+                for (NSString *member in left) {
+                    if (!member.length) continue;
+                    YSAddRecord(@"quit",
+                        [NSString stringWithFormat:@"%@ 退出了 %@", member, room], @"");
+                    YSShowToast([NSString stringWithFormat:@"%@ 退出了群聊", member]);
+                    YSLog(@"quit detected room=%@ member=%@", room, member);
+                }
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    if (YSOrigSetMemList) YSOrigSetMemList(self, _cmd, newValue);
+}
+
+#pragma mark - 长按菜单：复读 / 语音转发
+
+static const void *kYSWrapKey = &kYSWrapKey;
+
+static id YSWrapFromCell(id cell) {
+    for (NSString *key in @[@"messageWrap", @"msgWrap", @"m_messageWrap",
+                            @"messageModel", @"m_oMessageWrap"]) {
+        id wrap = YSSafeValue(cell, key);
+        if (wrap && [NSStringFromClass([wrap class]) containsString:@"Wrap"]) {
+            return wrap;
+        }
+        if (wrap) {
+            id inner = YSSafeValue(wrap, @"messageWrap")
+                ?: YSSafeValue(wrap, @"msgWrap");
+            if (inner) return inner;
+        }
+    }
+    return nil;
+}
+
+static id YSMakeMenuItem(id target, NSString *title, SEL action) {
+    Class cls = NSClassFromString(@"MMMenuItem");
+    if (!cls) return nil;
+    id item = nil;
+    @try {
+        item = ((id (*)(id, SEL, id))objc_msgSend)(
+            [cls alloc], NSSelectorFromString(@"initWithTitle:"), title);
+    } @catch (__unused NSException *e) {}
+    if (!item) return nil;
+    BOOL okTarget = NO;
+    for (NSString *key in @[@"target", @"_target"]) {
+        @try { [item setValue:target forKey:key]; okTarget = YES; break; }
+        @catch (__unused NSException *e) {}
+    }
+    BOOL okAction = NO;
+    SEL setAction = NSSelectorFromString(@"setAction:");
+    if ([item respondsToSelector:setAction]) {
+        @try {
+            ((void (*)(id, SEL, SEL))objc_msgSend)(item, setAction, action);
+            okAction = YES;
+        } @catch (__unused NSException *e) {}
+    }
+    if (!okTarget || !okAction) {
+        YSLog(@"menu item target/action set failed title=%@", title);
+        return nil;
+    }
+    return item;
+}
+
+@interface NSObject (YSChatActions)
+- (void)ys_repeatMessage:(id)sender;
+- (void)ys_voiceForward:(id)sender;
+@end
+
+static UIViewController *YSViewControllerOfView(UIView *view) {
+    UIResponder *r = view;
+    while (r) {
+        if ([r isKindOfClass:[UIViewController class]]) {
+            return (UIViewController *)r;
+        }
+        r = r.nextResponder;
+    }
+    return nil;
+}
+
+@implementation NSObject (YSChatActions)
+
+- (void)ys_repeatMessage:(id)sender {
+    @try {
+        id wrap = objc_getAssociatedObject(self, kYSWrapKey);
+        NSString *text = YSSafeString(wrap, @"m_nsContent");
+        if (!text.length) {
+            YSShowToast(@"复读失败：没拿到文本");
+            YSLog(@"repeat no text wrap=%@", wrap);
+            return;
+        }
+        UIViewController *vc = [self isKindOfClass:[UIView class]]
+            ? YSViewControllerOfView((UIView *)self) : nil;
+        // 聊天页发送接口（参考仓库自检清单），逐个探测
+        NSArray<NSString *> *candidates = @[
+            @"AsyncSendMessage:replyingMsg:referPartialInfo:isPasted:",
+            @"AsyncSendMessage:replyingMsg:isPasted:",
+            @"AsyncSendMessage:",
+        ];
+        for (NSString *name in candidates) {
+            SEL sel = NSSelectorFromString(name);
+            if (![vc respondsToSelector:sel]) continue;
+            NSUInteger args = [name componentsSeparatedByString:@":"].count - 1;
+            if (args == 1) {
+                ((void (*)(id, SEL, id))objc_msgSend)(vc, sel, text);
+            } else if (args == 3) {
+                ((void (*)(id, SEL, id, id, BOOL))objc_msgSend)(
+                    vc, sel, text, nil, NO);
+            } else if (args == 4) {
+                ((void (*)(id, SEL, id, id, id, BOOL))objc_msgSend)(
+                    vc, sel, text, nil, nil, NO);
+            } else {
+                continue;
+            }
+            YSLog(@"repeat sent via %@ vc=%@", name, NSStringFromClass([vc class]));
+            return;
+        }
+        YSLog(@"repeat no send selector vc=%@",
+              vc ? NSStringFromClass([vc class]) : @"(nil)");
+        YSShowToast(@"复读失败：未找到发送接口（已记日志）");
+    } @catch (NSException *e) {
+        YSLog(@"repeat exception %@", e.reason);
+    }
+}
+
+- (void)ys_voiceForward:(id)sender {
+    @try {
+        id wrap = objc_getAssociatedObject(self, kYSWrapKey);
+        UIViewController *vc = [self isKindOfClass:[UIView class]]
+            ? YSViewControllerOfView((UIView *)self) : nil;
+        // 原生转发：先弹联系人选择，选完走 forwardNoConfirmForMsgList:toContacts:
+        Class pickerCls = NSClassFromString(@"SessionSelectController")
+            ?: NSClassFromString(@"MultiSelectContactsViewController");
+        Class logicCls = NSClassFromString(@"ForwardMessageLogicController");
+        YSLog(@"voice forward wrap=%@ picker=%@ logic=%@",
+              wrap ? NSStringFromClass([wrap class]) : @"(nil)",
+              pickerCls ? NSStringFromClass(pickerCls) : @"(nil)",
+              logicCls ? NSStringFromClass(logicCls) : @"(nil)");
+        if (!wrap || !vc) {
+            YSShowToast(@"语音转发失败：没拿到语音消息");
+            return;
+        }
+        if (pickerCls && logicCls) {
+            // 保存待转发 wrap，联系人选择回调里取用（见 YSInstallChatFeatures
+            // 对 getContactToForward 的探测日志；回调接口未确认前先打开选择页）
+            objc_setAssociatedObject(vc, kYSWrapKey, wrap,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            UIViewController *picker = [[pickerCls alloc] init];
+            UINavigationController *nav =
+                [[UINavigationController alloc] initWithRootViewController:picker];
+            [vc presentViewController:nav animated:YES completion:nil];
+            YSShowToast(@"选择要转发到的聊天");
+            return;
+        }
+        YSShowToast(@"语音转发接口未找到（已记日志）");
+    } @catch (NSException *e) {
+        YSLog(@"voice forward exception %@", e.reason);
+    }
+}
+
+@end
+
+static id YSMenuItems(id self, SEL _cmd, YSIdIMP original) {
+    id items = original ? original(self, _cmd) : nil;
+    @try {
+        if (!YSPreferences.repeatMenu && !YSPreferences.voiceForward) return items;
+        id wrap = YSWrapFromCell(self);
+        NSInteger type = YSSafeInt(wrap, @"m_uiMessageType");
+        NSMutableArray *list = [items isKindOfClass:[NSArray class]]
+            ? [items mutableCopy] : [NSMutableArray array];
+        if (wrap) {
+            objc_setAssociatedObject(self, kYSWrapKey, wrap,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (YSPreferences.repeatMenu && type == 1) {
+            id item = YSMakeMenuItem(self, @"复读",
+                                     @selector(ys_repeatMessage:));
+            if (item) [list addObject:item];
+        }
+        if (YSPreferences.voiceForward && type == 34) {
+            id item = YSMakeMenuItem(self, @"转发",
+                                     @selector(ys_voiceForward:));
+            if (item) [list addObject:item];
+        }
+        YSLog(@"menu items cell=%@ type=%ld count=%lu",
+              NSStringFromClass([self class]), (long)type,
+              (unsigned long)list.count);
+        return list;
+    } @catch (__unused NSException *e) {
+        return items;
+    }
+}
+
+static id YSMenuItemsBase(id self, SEL _cmd) {
+    return YSMenuItems(self, _cmd, YSOrigMenuItemsBase);
+}
+static id YSMenuItemsText(id self, SEL _cmd) {
+    return YSMenuItems(self, _cmd, YSOrigMenuItemsText);
+}
+
+#pragma mark - 安装
+
+void YSInstallChatFeatures(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        YSHook(NSClassFromString(@"CMessageMgr"), @"AsyncOnAddMsg:MsgWrap:",
+               (IMP)YSAddMsg, (IMP *)&YSOrigAddMsg);
+        YSHook(NSClassFromString(@"MessageRevokeMgr"), @"onRevokeMsg:",
+               (IMP)YSRevokeMgr, (IMP *)&YSOrigRevokeMgr);
+        YSHook(NSClassFromString(@"CMessageMgr"), @"onRevokeMsg:",
+               (IMP)YSRevokeLegacy, (IMP *)&YSOrigRevokeLegacy);
+        YSHook(NSClassFromString(@"CContact"), @"setM_nsChatRoomMemList:",
+               (IMP)YSSetMemList, (IMP *)&YSOrigSetMemList);
+        YSHook(NSClassFromString(@"BaseMessageCellView"), @"operationMenuItems",
+               (IMP)YSMenuItemsBase, (IMP *)&YSOrigMenuItemsBase);
+        YSHook(NSClassFromString(@"TextMessageCellView"), @"operationMenuItems",
+               (IMP)YSMenuItemsText, (IMP *)&YSOrigMenuItemsText);
+        // 探测候选类是否存在，写日志供下轮定位
+        for (NSString *name in @[@"CMessageMgr", @"MessageRevokeMgr",
+                                 @"CMessageWrap", @"MMMenuItem",
+                                 @"ForwardMessageLogicController",
+                                 @"SessionSelectController", @"CContact"]) {
+            YSLog(@"chat class probe %@=%d", name,
+                  NSClassFromString(name) != nil);
+        }
+    });
+}

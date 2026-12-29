@@ -1,4 +1,4 @@
-# YSForward · 微信朋友圈转发插件（iOS 免越狱 dylib）
+# Wcbb · 微信朋友圈转发插件（iOS 免越狱 dylib）
 
 目标版本：微信 **8.0.81**，免越狱，dylib 注入重签版微信。
 
@@ -14,19 +14,19 @@
 
 ## 编译
 
-没 Mac：推到 GitHub，Actions 页运行 **Build dylib**，下载 `libYSForward`。
+没 Mac：推到 GitHub，Actions 页运行 **Build dylib**，下载 `libWcbb`。
 
 有 Mac：
 
 ```sh
-make        # 产物 build/libYSForward.dylib
+make        # 产物 build/libWcbb.dylib
 ```
 
 ## 注入（概要）
 
 1. 准备脱壳的微信 8.0.81 IPA（自己从已购/已装版本导出，不要用来源不明的包）
-2. 把 `libYSForward.dylib` 放进 `Payload/WeChat.app/Frameworks/`
-3. 给主二进制加加载命令指向 `@executable_path/Frameworks/libYSForward.dylib`
+2. 把 `libWcbb.dylib` 放进 `Payload/WeChat.app/Frameworks/`
+3. 给主二进制加加载命令指向 `@executable_path/Frameworks/libWcbb.dylib`
    （insert_dylib / optool / Azule 等工具均可）
 4. 用自己的证书重签整个 IPA 后安装（和自签 App 同一套流程，免费证书 7 天续签）
 

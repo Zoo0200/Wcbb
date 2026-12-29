@@ -272,7 +272,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"暴暴助手", @"2.3.6", [YSSettingsViewController class]);
+        @"暴暴助手", @"2.3.7", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -670,7 +670,7 @@ static void YSViewDidAppear(id self, SEL _cmd, BOOL animated) {
                 YSLoadAlertShown = YES;
                 [defaults setBool:YES forKey:@"YSForward.loadAlertShown"];
                 UIAlertController *alert =
-                    [UIAlertController alertControllerWithTitle:@"YSForward 已加载"
+                    [UIAlertController alertControllerWithTitle:@"Wcbb 已加载"
                                                         message:@"朋友圈转发插件注入成功。\n作者：暴暴\n去朋友圈长按图文/视频试试转发，开关在「我 → 设置」顶部。"
                                                  preferredStyle:UIAlertControllerStyleAlert];
                 [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];

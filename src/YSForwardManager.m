@@ -447,7 +447,7 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     YSLogClassInfo(NSClassFromString(@"MMAsset"), @"mmAsset");
                     YSLogClassInfo(NSClassFromString(@"SightDraft"), @"sightDraftCls");
                     YSLogClassInfo(NSClassFromString(@"WCSightVideoCompositeTask"), @"compositeTask");
-                    [draft setValue:draftPath forKey:@"draftItemVideoPath"];
+                    [draft setValue:draftPath.lastPathComponent forKey:@"draftItemVideoPath"];
                     @try {
                         id firstItem = [[draft valueForKey:@"itemAry"] firstObject];
                         for (NSString *key in @[@"videoPath", @"moviePath",

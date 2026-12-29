@@ -378,13 +378,20 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     @catch (__unused NSException *e) {}
                     @try {
                         Class itemClass = NSClassFromString(@"SightDraftItem");
-                        id item = [[itemClass alloc] init];
-                        [item setValue:draftPath forKey:@"videoPath"];
-                        [item setValue:draftPath forKey:@"moviePath"];
-                        if (self.moment.fallbackImages.firstObject) {
-                            [item setValue:self.moment.fallbackImages.firstObject
-                                    forKey:@"thumbImg"];
+                        id item = nil;
+                        SEL makeSel = NSSelectorFromString(
+                            @"draftItemWithThumbImg:andPath:inMode:");
+                        if ([itemClass respondsToSelector:makeSel]) {
+                            item = ((id (*)(id, SEL, id, id, NSInteger))objc_msgSend)(
+                                itemClass, makeSel,
+                                self.moment.fallbackImages.firstObject,
+                                draftPath, 0);
                         }
+                        if (!item) {
+                            item = [[itemClass alloc] init];
+                            [item setValue:draftPath forKey:@"videoPath"];
+                        }
+                        YSLog(@"draftItem=%@", item);
                         [draft setValue:[NSMutableArray arrayWithObject:item]
                                  forKey:@"itemAry"];
                     } @catch (NSException *e) {

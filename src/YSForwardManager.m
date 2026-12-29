@@ -365,7 +365,22 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
         UIViewController *compose = nil;
         // 注意：initWithImages:contacts: 期望的是微信图片模型而非 UIImage，
         // 传 UIImage 会崩 m_processState，改走本地路径方法
-        if (videoPath) {
+        if (videoPath && self.moment.mediaItem) {
+            @try {
+                SEL initImagesSel = NSSelectorFromString(@"initWithImages:contacts:");
+                if ([cls instancesRespondToSelector:initImagesSel]) {
+                    compose = ((id (*)(id, SEL, id, id))objc_msgSend)(
+                        [cls alloc], initImagesSel,
+                        @[self.moment.mediaItem], nil);
+                    YSLog(@"compose initWithImages mediaItem ok=%d",
+                          compose != nil);
+                }
+            } @catch (NSException *e) {
+                YSLog(@"initWithImages mediaItem exception %@", e.reason);
+                compose = nil;
+            }
+        }
+        if (videoPath && !compose) {
             Class draftClass = NSClassFromString(@"SightDraft");
             SEL initSightSel = NSSelectorFromString(@"initWithSightDraft:");
             if (draftClass && [cls instancesRespondToSelector:initSightSel]) {

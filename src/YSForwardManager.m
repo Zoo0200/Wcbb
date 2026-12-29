@@ -4,7 +4,6 @@
 #import "YSLog.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
-#import <AVFoundation/AVFoundation.h>
 
 @implementation YSMoment
 @end
@@ -419,11 +418,7 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             }
                             [draft setValue:NSUUID.UUID.UUIDString forKey:@"draftID"];
                             [item setValue:draftPath forKey:@"videoDraftPath"];
-                            AVURLAsset *asset = [AVURLAsset URLAssetWithURL:
-                                [NSURL fileURLWithPath:draftPath] options:nil];
-                            double seconds = CMTimeGetSeconds(asset.duration);
-                            YSLog(@"video duration=%.1f", seconds);
-                            [item setValue:@(seconds) forKey:@"duration"];
+                            [item setValue:@(15) forKey:@"duration"];
                         } @catch (__unused NSException *e) {}
                         [draft setValue:[NSMutableArray arrayWithObject:item]
                                  forKey:@"itemAry"];

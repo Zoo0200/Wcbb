@@ -436,6 +436,15 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                                    @"sightDraftItem");
                     YSLogClassInfo(NSClassFromString(@"MMAsset"), @"mmAsset");
                     [draft setValue:draftPath forKey:@"draftItemVideoPath"];
+                    @try {
+                        id firstItem = [[draft valueForKey:@"itemAry"] firstObject];
+                        for (NSString *key in @[@"videoPath", @"moviePath",
+                                                @"videoDraftPath"]) {
+                            @try { [firstItem setValue:draftPath forKey:key]; }
+                            @catch (__unused NSException *e) {}
+                        }
+                        YSLog(@"draft item paths set %@", firstItem);
+                    } @catch (__unused NSException *e) {}
                     if (!factoryDraft) {
                     @try { [draft setValue:[NSDate date] forKey:@"date"]; }
                     @catch (__unused NSException *e) {}

@@ -432,6 +432,12 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             @try { [firstItem setValue:draftPath forKey:key]; }
                             @catch (__unused NSException *e) {}
                         }
+                        if (self.moment.fallbackImages.firstObject) {
+                            @try {
+                                [firstItem setValue:self.moment.fallbackImages.firstObject
+                                             forKey:@"thumbImg"];
+                            } @catch (__unused NSException *e) {}
+                        }
                         YSLog(@"draft item paths set %@", firstItem);
                     } @catch (__unused NSException *e) {}
                     if (!factoryDraft) {

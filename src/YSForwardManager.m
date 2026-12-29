@@ -424,6 +424,11 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                         YSLog(@"draftWithVideoPath draft=%@", draft);
                     }
                     BOOL factoryDraft = draft != nil;
+                    @try {
+                        YSLog(@"draft itemAry=%@ draftItemVideoPath=%@",
+                              [draft valueForKey:@"itemAry"],
+                              [draft valueForKey:@"draftItemVideoPath"]);
+                    } @catch (__unused NSException *e) {}
                     if (!draft) draft = [[draftClass alloc] init];
                     NSString *draftPath = videoPath ?: self.moment.sightPath;
                     YSLog(@"draftPath=%@", draftPath);

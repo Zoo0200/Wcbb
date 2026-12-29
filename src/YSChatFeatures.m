@@ -293,7 +293,7 @@ static id YSOriginalMessage(id manager, NSString *session, NSString *identifier)
         inv.selector = sel;
         [inv setArgument:&session atIndex:2];
         [inv setArgument:&messageID atIndex:3];
-        YSLog(@"newMessage invoke begin type=%u", type);
+        YSLog(@"invoke begin");
         [inv invoke];
         __unsafe_unretained id result = nil;
         [inv getReturnValue:&result];
@@ -710,7 +710,7 @@ static id YSCallObject(id target, NSString *name, NSArray *args) {
             id a = args[i] == [NSNull null] ? nil : args[i];
             [inv setArgument:&a atIndex:i + 2];
         }
-        YSLog(@"newMessage invoke begin type=%u", type);
+        YSLog(@"invoke begin");
         [inv invoke];
         __unsafe_unretained id result = nil;
         [inv getReturnValue:&result];

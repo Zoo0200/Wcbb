@@ -366,6 +366,16 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
         // 注意：initWithImages:contacts: 期望的是微信图片模型而非 UIImage，
         // 传 UIImage 会崩 m_processState，改走本地路径方法
         if (videoPath) {
+            NSString *docs = NSSearchPathForDirectoriesInDomains(
+                NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+            NSString *stable = [docs stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"ys_video_%@.mp4",
+                    NSUUID.UUID.UUIDString]];
+            if ([NSFileManager.defaultManager copyItemAtPath:videoPath
+                                                      toPath:stable
+                                                       error:nil]) {
+                videoPath = stable;
+            }
             Class draftClass = NSClassFromString(@"SightDraft");
             SEL initSightSel = NSSelectorFromString(@"initWithSightDraft:");
             if (draftClass && [cls instancesRespondToSelector:initSightSel]) {

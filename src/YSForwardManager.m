@@ -422,6 +422,7 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     YSLogClassInfo(NSClassFromString(@"SightDraftItem"),
                                    @"sightDraftItem");
                     YSLogClassInfo(NSClassFromString(@"MMAsset"), @"mmAsset");
+                    YSLogClassInfo(NSClassFromString(@"SightDraft"), @"sightDraftCls");
                     [draft setValue:draftPath forKey:@"draftItemVideoPath"];
                     @try {
                         id firstItem = [[draft valueForKey:@"itemAry"] firstObject];

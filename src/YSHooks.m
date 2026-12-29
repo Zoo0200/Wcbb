@@ -271,7 +271,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"1.9.3", [YSSettingsViewController class]);
+        @"朋友圈转发", @"1.9.4", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -299,7 +299,7 @@ static void YSReapplyMenuLayout(UIView *candidate) {
     __weak UIView *weakCandidate = candidate;
     __weak UIButton *weakButton = button;
     __weak UIView *weakLine = line;
-    for (NSNumber *delay in @[@0.0, @0.08, @0.2, @0.4, @0.7]) {
+    for (NSNumber *delay in @[@0.35]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                                      (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{

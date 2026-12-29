@@ -1249,7 +1249,7 @@ static id YSActiveVoiceFlow = nil;
                 YSLog(@"voice confirm skipped presenter unavailable");
                 return;
             }
-            presenter = host;
+            // host used below
             UIAlertController *alert = [UIAlertController
                 alertControllerWithTitle:@"转发语音"
                 message:[NSString stringWithFormat:
@@ -1266,7 +1266,7 @@ static id YSActiveVoiceFlow = nil;
                                    : @"语音转发失败（已记日志）");
                 }]];
             YSLog(@"voice confirm present begin");
-            [presenter presentViewController:alert animated:YES
+            [host presentViewController:alert animated:YES
                                   completion:^{ YSLog(@"voice confirm presented"); }];
         }];
 }

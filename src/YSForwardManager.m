@@ -371,8 +371,8 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
             if (draftClass && [cls instancesRespondToSelector:initSightSel]) {
                 @try {
                     id draft = [[draftClass alloc] init];
-                    NSString *draftPath = self.moment.sightPath ?: videoPath;
-                    if (self.moment.sightPath) {
+                    NSString *draftPath = videoPath ?: self.moment.sightPath;
+                    if (NO && self.moment.sightPath) {
                         NSString *copied = [NSTemporaryDirectory()
                             stringByAppendingPathComponent:
                                 [NSString stringWithFormat:@"%@.mp4",

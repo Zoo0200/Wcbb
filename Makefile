@@ -9,7 +9,7 @@ MIN_IOS := 14.0
 CFLAGS := -target arm64-apple-ios$(MIN_IOS) -isysroot $(SDK) \
           -fobjc-arc -O2 -Wall -Wno-unused-function
 LDFLAGS := -dynamiclib -target arm64-apple-ios$(MIN_IOS) -isysroot $(SDK) \
-           -framework UIKit -framework Foundation -framework Photos -framework CoreGraphics -framework UniformTypeIdentifiers \
+           -framework UIKit -framework Foundation -framework Photos -framework CoreGraphics -framework UniformTypeIdentifiers -framework QuartzCore \
            -install_name @executable_path/Frameworks/libYSForward.dylib
 
 SOURCES := src/YSLog.m src/YSPreferences.m src/YSSettingsViewController.m \

@@ -407,8 +407,12 @@ static id YSMakeMenuItem(id target, NSString *title, SEL action) {
     @try {
         [item setValue:@(isRepeat ? 21067 : 21068) forKey:@"_menuType"];
     } @catch (__unused NSException *e) {}
-    UIImage *icon = [UIImage systemImageNamed:
-        isRepeat ? @"repeat" : @"arrowshape.turn.up.right"];
+    UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration
+        configurationWithPointSize:24 weight:UIImageSymbolWeightRegular];
+    UIImage *icon = [[UIImage systemImageNamed:
+        isRepeat ? @"repeat" : @"arrowshape.turn.up.right"
+        withConfiguration:cfg]
+        imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
     BOOL iconOK = NO;
     SEL iconSel = NSSelectorFromString(@"setIconImage:");
     if (icon && [item respondsToSelector:iconSel]) {
@@ -417,8 +421,15 @@ static id YSMakeMenuItem(id target, NSString *title, SEL action) {
             iconOK = YES;
         } @catch (__unused NSException *e) {}
     }
-    YSLog(@"menu item title=%@ iconSet=%d menuType=%@",
-          title, iconOK, YSSafeValue(item, @"_menuType"));
+    for (NSString *key in @[@"iconImage", @"_iconImage", @"icon", @"_icon"]) {
+        @try { [item setValue:icon forKey:key]; } @catch (__unused NSException *e) {}
+    }
+    id readIcon = YSSafeValue(item, @"iconImage");
+    YSLog(@"menu item title=%@ iconSet=%d menuType=%@ iconRead=%@ size=%@",
+          title, iconOK, YSSafeValue(item, @"_menuType"),
+          readIcon ? NSStringFromClass([readIcon class]) : @"(nil)",
+          [readIcon isKindOfClass:[UIImage class]]
+              ? NSStringFromCGSize(((UIImage *)readIcon).size) : @"-");
     if (!okTarget || !okAction) {
         YSLog(@"menu item target/action set failed title=%@", title);
         return nil;
@@ -731,6 +742,29 @@ static id YSMenuItems(id self, SEL _cmd, YSIdIMP original) {
         NSInteger type = YSSafeInt(wrap, @"m_uiMessageType");
         NSMutableArray *list = [items isKindOfClass:[NSArray class]]
             ? [items mutableCopy] : [NSMutableArray array];
+        static BOOL dumpedNative = NO;
+        if (!dumpedNative && list.count > 0) {
+            dumpedNative = YES;
+            id native = list.firstObject;
+            NSMutableArray *names = [NSMutableArray array];
+            for (Class c = [native class]; c && c != [NSObject class];
+                 c = class_getSuperclass(c)) {
+                unsigned int cnt = 0;
+                objc_property_t *props = class_copyPropertyList(c, &cnt);
+                for (unsigned int i = 0; i < cnt; i++)
+                    [names addObject:@(property_getName(props[i]))];
+                if (props) free(props);
+            }
+            id nIcon = YSSafeValue(native, @"iconImage");
+            YSLog(@"native menu item class=%@ title=%@ menuType=%@ icon=%@ size=%@ props=%@",
+                  NSStringFromClass([native class]),
+                  YSSafeValue(native, @"title"),
+                  YSSafeValue(native, @"_menuType"),
+                  nIcon ? NSStringFromClass([nIcon class]) : @"(nil)",
+                  [nIcon isKindOfClass:[UIImage class]]
+                      ? NSStringFromCGSize(((UIImage *)nIcon).size) : @"-",
+                  [names componentsJoinedByString:@","]);
+        }
         id chatVC = YSFindChatVC(self);
         if (chatVC) {
             YSLastChatVC = chatVC;

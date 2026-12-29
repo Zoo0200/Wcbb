@@ -402,12 +402,11 @@ static id YSMakeMenuItem(id target, NSString *title, SEL action) {
             okAction = YES;
         } @catch (__unused NSException *e) {}
     }
-    UIImage *icon = [UIImage systemImageNamed:
-        [title isEqualToString:@"复读"] ? @"repeat" : @"arrowshape.turn.up.right"];
-    for (NSString *key in @[@"icon", @"image", @"iconImage", @"m_iconImage"]) {
-        @try { [item setValue:icon forKey:key]; break; }
-        @catch (__unused NSException *e) {}
-    }
+    // 图标由 _menuType 决定（对照 chunqing：复读 21067、转发语音 21068）
+    @try {
+        [item setValue:@([title isEqualToString:@"复读"] ? 21067 : 21068)
+                forKey:@"_menuType"];
+    } @catch (__unused NSException *e) {}
     if (!okTarget || !okAction) {
         YSLog(@"menu item target/action set failed title=%@", title);
         return nil;
@@ -430,6 +429,127 @@ static UIViewController *YSViewControllerOfView(UIView *view) {
     }
     return nil;
 }
+
+
+@interface YSVoiceFlow : NSObject
+@property (nonatomic, strong) id wrap;
+@property (nonatomic, weak) UIViewController *presenter;
+@end
+static id YSService(NSString *name) {
+    Class cls = NSClassFromString(name);
+    if (!cls) return nil;
+    for (NSString *entry in @[@"currentContext", @"activeUserContext"]) {
+        SEL sel = NSSelectorFromString(entry);
+        Class ctxCls = NSClassFromString(@"MMContext");
+        if (![ctxCls respondsToSelector:sel]) continue;
+        id ctx = ((id (*)(id, SEL))objc_msgSend)(ctxCls, sel);
+        SEL getSel = NSSelectorFromString(@"getService:");
+        if ([ctx respondsToSelector:getSel]) {
+            id svc = ((id (*)(id, SEL, id))objc_msgSend)(ctx, getSel, cls);
+            if (svc) return svc;
+        }
+    }
+    return nil;
+}
+@implementation YSVoiceFlow
+- (void)OnSelectSession:(id)contact SessionSelectController:(UIViewController *)picker {
+    NSString *session = YSSafeString(contact, @"m_nsUsrName");
+    YSLog(@"voice picker selected session=%@", session);
+    [picker.navigationController dismissViewControllerAnimated:YES completion:^{
+        if (!session.length) { YSShowToast(@"语音转发失败：没拿到会话"); return; }
+        @try {
+            id src = self.wrap;
+            id info = nil;
+            @try { info = [src valueForKey:@"m_extendInfoWithMsgType"]; } @catch (__unused NSException *e) {}
+            NSData *data = nil;
+            for (id cand in @[src, info]) {
+                if (!cand) continue;
+                @try { id v = [cand valueForKey:@"m_dtVoice"];
+                      if ([v isKindOfClass:[NSData class]] && [v length]) data = v; }
+                @catch (__unused NSException *e) {}
+                if (data) break;
+            }
+            if (!data) {
+                NSString *path = YSSafeString(src, @"m_nsVoicePath");
+                if (!path.length) {
+                    SEL gp = NSSelectorFromString(@"getPathOfAudio:");
+                    Class wc = NSClassFromString(@"CMessageWrap");
+                    if ([wc respondsToSelector:gp])
+                        path = ((id (*)(id, SEL, id))objc_msgSend)(wc, gp, src);
+                }
+                if ([path isKindOfClass:[NSString class]] && path.length)
+                    data = [NSData dataWithContentsOfFile:path];
+            }
+            unsigned int duration = (unsigned int)YSSafeInt(src, @"m_uiVoiceTime");
+            if (!duration) duration = (unsigned int)YSSafeInt(info, @"m_uiVoiceTime");
+            NSNumber *format = nil;
+            @try { format = [info valueForKey:@"m_uiVoiceFormat"]; } @catch (__unused NSException *e) {}
+            if (![format isKindOfClass:[NSNumber class]]) format = @4;
+            YSLog(@"voice data=%lu duration=%u format=%@",
+                  (unsigned long)data.length, duration, format);
+            if (!data.length || !duration) {
+                YSShowToast(@"语音尚未缓存，请先完整播放后再转发");
+                return;
+            }
+            id mgr = YSService(@"CMessageMgr");
+            Class wrapCls = NSClassFromString(@"CMessageWrap");
+            SEL initSel = NSSelectorFromString(@"initWithMsgType:");
+            id wrap = nil;
+            if ([wrapCls instancesRespondToSelector:initSel]) {
+                wrap = ((id (*)(id, SEL, unsigned int))objc_msgSend)(
+                    [wrapCls alloc], initSel, 34);
+            }
+            id extra = [[NSClassFromString(@"CExtendInfoOfVoiceMsg") alloc] init];
+            if (!mgr || !wrap || !extra) {
+                YSShowToast(@"语音转发接口不可用（已记日志）");
+                YSLog(@"voice send unavailable mgr=%@ wrap=%@ extra=%@", mgr, wrap, extra);
+                return;
+            }
+            NSString *own = YSSafeString(src, @"m_nsToUsr");
+            [wrap setValue:own forKey:@"m_nsFromUsr"];
+            [wrap setValue:session forKey:@"m_nsToUsr"];
+            [wrap setValue:@1 forKey:@"m_uiStatus"];
+            [wrap setValue:@((uint32_t)NSDate.date.timeIntervalSince1970)
+                    forKey:@"m_uiCreateTime"];
+            [wrap setValue:@"" forKey:@"m_nsMsgSource"];
+            [extra setValue:@(duration) forKey:@"m_uiVoiceTime"];
+            [extra setValue:format forKey:@"m_uiVoiceFormat"];
+            [extra setValue:@1 forKey:@"m_uiVoiceEndFlag"];
+            [extra setValue:data forKey:@"m_dtVoice"];
+            [extra setValue:wrap forKey:@"m_refMessageWrap"];
+            [wrap setValue:extra forKey:@"m_extendInfoWithMsgType"];
+            @try { [wrap setValue:data forKey:@"m_dtVoice"]; } @catch (__unused NSException *e) {}
+            [wrap setValue:[NSString stringWithFormat:
+                @"<msg><voicemsg voicelength=\"%u\" voiceformat=\"%u\" forwardflag=\"0\" /></msg>",
+                duration, format.unsignedIntValue] forKey:@"m_nsContent"];
+            SEL addSel = NSSelectorFromString(@"AddLocalMsg:MsgWrap:");
+            BOOL inserted = NO;
+            if ([mgr respondsToSelector:addSel]) {
+                inserted = ((BOOL (*)(id, SEL, id, id))objc_msgSend)(
+                    mgr, addSel, session, wrap);
+            }
+            YSLog(@"voice AddLocalMsg inserted=%d localID=%@", inserted,
+                  [wrap valueForKey:@"m_uiMesLocalID"]);
+            SEL resendSel = NSSelectorFromString(@"ResendVoiceMsg:MsgWrap:");
+            id sender = [mgr respondsToSelector:resendSel] ? mgr : YSService(@"AudioSender");
+            if ([sender respondsToSelector:resendSel]) {
+                ((void (*)(id, SEL, id, id))objc_msgSend)(sender, resendSel, session, wrap);
+                YSLog(@"voice ResendVoiceMsg called sender=%@",
+                      NSStringFromClass([sender class]));
+                YSShowToast(@"语音已转发");
+            } else {
+                YSShowToast(@"语音重发接口不可用（已记日志）");
+            }
+        } @catch (NSException *e) {
+            YSLog(@"voice send exception %@", e.reason);
+            YSShowToast(@"语音转发失败（已记日志）");
+        }
+    }];
+}
+- (void)OnSelectSessions:(NSArray *)contacts SessionSelectController:(UIViewController *)picker {
+    [self OnSelectSession:contacts.firstObject SessionSelectController:picker];
+}
+@end
 
 @implementation NSObject (YSChatActions)
 
@@ -498,13 +618,30 @@ static UIViewController *YSViewControllerOfView(UIView *view) {
         if (pickerCls && logicCls) {
             // 保存待转发 wrap，联系人选择回调里取用（见 YSInstallChatFeatures
             // 对 getContactToForward 的探测日志；回调接口未确认前先打开选择页）
-            objc_setAssociatedObject(vc, kYSWrapKey, wrap,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            YSVoiceFlow *flow = [[YSVoiceFlow alloc] init];
+            flow.wrap = wrap;
+            flow.presenter = vc;
             UIViewController *picker = [[pickerCls alloc] init];
+            SEL delSel = NSSelectorFromString(@"setM_delegate:");
+            if ([picker respondsToSelector:delSel]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(picker, delSel, flow);
+            }
+            @try {
+                [picker setValue:@0 forKey:@"confirmType"];
+                [picker setValue:@NO forKey:@"m_bMultiSelect"];
+                [picker setValue:@NO forKey:@"m_bShowMultiSelectRightBtn"];
+                [picker setValue:@YES forKey:@"m_bKeepCurViewAfterSelect"];
+            } @catch (__unused NSException *e) {}
+            objc_setAssociatedObject(picker, kYSWrapKey, flow,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            picker.title = @"选择转发会话";
+            Class navCls = NSClassFromString(@"MMUINavigationController");
+            if (![navCls isSubclassOfClass:[UINavigationController class]])
+                navCls = [UINavigationController class];
             UINavigationController *nav =
-                [[UINavigationController alloc] initWithRootViewController:picker];
+                [[navCls alloc] initWithRootViewController:picker];
+            nav.modalPresentationStyle = UIModalPresentationFullScreen;
             [vc presentViewController:nav animated:YES completion:nil];
-            YSShowToast(@"选择要转发到的聊天");
             return;
         }
         YSShowToast(@"语音转发接口未找到（已记日志）");

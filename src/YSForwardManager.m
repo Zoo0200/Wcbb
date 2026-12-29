@@ -153,6 +153,65 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
     }
 }
 
+
+/// 九宫格多行文案防遮挡：多图(>=4)且文案多行时，撑高文案框并把下方图片区下移，
+/// 避免原生发表页按单行文案排版导致图片盖住文案。只动 frame，失败无副作用。
+static void YSAdjustComposeLayout(UIView *root, NSUInteger imageCount, NSString *text) {
+    if (!root || imageCount < 4 || text.length == 0) return;
+    NSMutableArray<UITextView *> *textViews = [NSMutableArray array];
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:root];
+    while (stack.count > 0) {
+        UIView *v = stack.lastObject;
+        [stack removeLastObject];
+        if ([v isKindOfClass:[UITextView class]]) [textViews addObject:(UITextView *)v];
+        [stack addObjectsFromArray:v.subviews];
+    }
+    UITextView *tv = nil;
+    for (UITextView *candidate in textViews) {
+        if (candidate.text.length > 0 &&
+            (!tv || candidate.bounds.size.width > tv.bounds.size.width)) {
+            tv = candidate;
+        }
+    }
+    if (!tv || tv.bounds.size.width < 50) return;
+    tv.scrollEnabled = YES;
+    CGFloat width = tv.bounds.size.width;
+    CGFloat fitted = [tv sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height;
+    CGFloat target = MIN(MAX(fitted, tv.bounds.size.height), 220.0);
+    CGFloat delta = target - tv.bounds.size.height;
+    YSLog(@"compose layout adjust images=%lu textLen=%lu fitted=%.0f frameH=%.0f delta=%.0f",
+          (unsigned long)imageCount, (unsigned long)text.length,
+          fitted, tv.bounds.size.height, delta);
+    if (delta <= 8) return;
+    UIView *parent = tv.superview;
+    if (!parent) return;
+    CGFloat originalMaxY = CGRectGetMaxY(tv.frame);
+    CGRect frame = tv.frame;
+    frame.size.height = target;
+    tv.frame = frame;
+    for (UIView *sibling in parent.subviews) {
+        if (sibling == tv || sibling.hidden) continue;
+        if (CGRectGetMinY(sibling.frame) >= originalMaxY - 2) {
+            CGRect f = sibling.frame;
+            f.origin.y += delta;
+            sibling.frame = f;
+        }
+    }
+    UIView *ancestor = parent;
+    while (ancestor) {
+        if ([ancestor isKindOfClass:[UIScrollView class]]) {
+            UIScrollView *scroll = (UIScrollView *)ancestor;
+            CGSize size = scroll.contentSize;
+            size.height += delta;
+            scroll.contentSize = size;
+            [scroll setContentOffset:CGPointMake(0, -scroll.adjustedContentInset.top)
+                            animated:NO];
+            break;
+        }
+        ancestor = ancestor.superview;
+    }
+}
+
 @interface YSForwardComposeViewController : UIViewController <NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) YSMoment *moment;
 @property (nonatomic, assign) BOOL directMode; // 点转发直接缓存进发表页，不出确认页
@@ -172,6 +231,13 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
     NSUInteger _variantIndex;
     BOOL _isVideoDownload;
     BOOL _didAutoPublish;
+    BOOL _finished;
+    NSMutableDictionary<NSNumber *, NSString *> *_concurrentSlots;
+    NSUInteger _concurrentDone;
+    NSUInteger _concurrentTotal;
+    NSUInteger _nativePollCount;
+    unsigned long long _nativeLastSize;
+    NSUInteger _nativeStableCount;
 }
 
 - (void)viewDidLoad {
@@ -821,6 +887,12 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             }
                         }
                     }
+                    YSAdjustComposeLayout(compose.view, imagePaths.count, text);
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                                 (int64_t)(0.6 * NSEC_PER_SEC)),
+                                   dispatch_get_main_queue(), ^{
+                        YSAdjustComposeLayout(compose.view, imagePaths.count, text);
+                    });
                 });
             }];
         };
@@ -833,6 +905,267 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
         return YES;
     }
     return NO;
+}
+
+
+#pragma mark - 并发多图 / 原生视频通道
+
+/// 原生缓存图片路径（pathForData），存在且非空才算命中
+- (NSArray<NSString *> *)nativeCachedImagePaths {
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    for (NSString *path in self.moment.nativeImagePaths ?: @[]) {
+        NSDictionary *attrs = [[NSFileManager defaultManager]
+            attributesOfItemAtPath:path error:nil];
+        if ([attrs[NSFileSize] unsignedLongLongValue] > 0) [paths addObject:path];
+    }
+    return paths;
+}
+
+/// 多图并发下载：限并发 4，按原序回填槽位，进度按完成数；单图内依次试后缀变体
+- (void)downloadImagesConcurrently:(NSArray<NSURL *> *)urls {
+    _concurrentSlots = [NSMutableDictionary dictionary];
+    _concurrentDone = 0;
+    _concurrentTotal = urls.count;
+    [self updateProgress:0];
+    YSLog(@"concurrent image download start count=%lu", (unsigned long)urls.count);
+    NSOperationQueue *queue = [[NSOperationQueue alloc] init];
+    queue.maxConcurrentOperationCount = 4;
+    NSURLSession *session = [NSURLSession
+        sessionWithConfiguration:[NSURLSessionConfiguration defaultSessionConfiguration]];
+    __weak typeof(self) weakSelf = self;
+    for (NSUInteger idx = 0; idx < urls.count; idx++) {
+        NSURL *base = urls[idx];
+        [queue addOperationWithBlock:^{
+            NSString *saved = nil;
+            NSMutableArray<NSString *> *candidates =
+                [NSMutableArray arrayWithObject:base.absoluteString];
+            NSRange slash = [base.absoluteString
+                rangeOfString:@"/" options:NSBackwardsSearch];
+            if (slash.location != NSNotFound) {
+                NSString *trimmed = [base.absoluteString
+                    substringToIndex:slash.location];
+                for (NSString *suffix in @[@"/0", @"/2000", @"/132"]) {
+                    [candidates addObject:[trimmed stringByAppendingString:suffix]];
+                }
+            }
+            for (NSString *candidate in candidates) {
+                NSURL *url = [NSURL URLWithString:candidate];
+                if (!url) continue;
+                NSMutableURLRequest *request =
+                    [NSMutableURLRequest requestWithURL:url];
+                [request setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 MicroMessenger/8.0.81"
+                    forHTTPHeaderField:@"User-Agent"];
+                dispatch_semaphore_t sema = dispatch_semaphore_create(0);
+                __block NSData *resultData = nil;
+                NSURLSessionDataTask *task = [session
+                    dataTaskWithRequest:request
+                      completionHandler:^(NSData *data, NSURLResponse *response,
+                                          NSError *error) {
+                          if (!error && data.length > 0) resultData = data;
+                          dispatch_semaphore_signal(sema);
+                      }];
+                [task resume];
+                dispatch_semaphore_wait(sema, dispatch_time(
+                    DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_SEC)));
+                if (resultData.length > 0) {
+                    NSString *ext = base.pathExtension.lowercaseString;
+                    if (![@[@"jpg", @"jpeg", @"png", @"gif", @"webp"]
+                            containsObject:ext]) ext = @"jpg";
+                    NSString *path = [NSTemporaryDirectory()
+                        stringByAppendingPathComponent:[NSString stringWithFormat:
+                            @"%@.%@", NSUUID.UUID.UUIDString, ext]];
+                    if ([resultData writeToFile:path atomically:YES]) saved = path;
+                    YSLog(@"concurrent image %lu bytes=%lu",
+                          (unsigned long)idx, (unsigned long)resultData.length);
+                    break;
+                }
+            }
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (saved) strongSelf->_concurrentSlots[@(idx)] = saved;
+                strongSelf->_concurrentDone++;
+                [strongSelf updateProgress:strongSelf->_concurrentTotal > 0
+                    ? (double)strongSelf->_concurrentDone /
+                          (double)strongSelf->_concurrentTotal : 1.0];
+                if (strongSelf->_concurrentDone >= strongSelf->_concurrentTotal) {
+                    NSMutableArray<NSString *> *files = [NSMutableArray array];
+                    for (NSUInteger i = 0; i < strongSelf->_concurrentTotal; i++) {
+                        NSString *path = strongSelf->_concurrentSlots[@(i)];
+                        if (path) [files addObject:path];
+                    }
+                    YSLog(@"concurrent image download done ok=%lu/%lu",
+                          (unsigned long)files.count,
+                          (unsigned long)strongSelf->_concurrentTotal);
+                    [session finishTasksAndInvalidate];
+                    [strongSelf finishWithFiles:files];
+                }
+            });
+        }];
+    }
+}
+
+/// 视频本地路径候选：getFormatVideoPath / pathForSightData / sightPath
+- (NSString *)localVideoPathIfReady {
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    id mediaItem = self.moment.mediaItem;
+    for (NSString *selName in @[@"getFormatVideoPath", @"pathForSightData"]) {
+        SEL sel = NSSelectorFromString(selName);
+        if (mediaItem && [mediaItem respondsToSelector:sel]) {
+            @try {
+                id value = ((id (*)(id, SEL))objc_msgSend)(mediaItem, sel);
+                if ([value isKindOfClass:[NSString class]] &&
+                    [(NSString *)value length] > 0) {
+                    [candidates addObject:value];
+                }
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    if (self.moment.sightPath.length > 0) [candidates addObject:self.moment.sightPath];
+    for (NSString *path in candidates) {
+        NSDictionary *attrs = [[NSFileManager defaultManager]
+            attributesOfItemAtPath:path error:nil];
+        if ([attrs[NSFileSize] unsignedLongLongValue] > 0) return path;
+    }
+    return nil;
+}
+
+- (id)nativeServiceForClassName:(NSString *)className {
+    Class cls = NSClassFromString(className);
+    if (!cls) return nil;
+    @try {
+        Class ctxCls = NSClassFromString(@"MMContext");
+        for (NSString *entry in @[@"currentContext", @"activeUserContext"]) {
+            SEL entrySel = NSSelectorFromString(entry);
+            if ([ctxCls respondsToSelector:entrySel]) {
+                id ctx = ((id (*)(id, SEL))objc_msgSend)(ctxCls, entrySel);
+                SEL svcSel = NSSelectorFromString(@"getService:");
+                if (ctx && [ctx respondsToSelector:svcSel]) {
+                    id svc = ((id (*)(id, SEL, id))objc_msgSend)(ctx, svcSel, cls);
+                    if (svc) return svc;
+                }
+            }
+        }
+        for (NSString *selName in @[@"sharedInstance", @"sharedMgr",
+                                    @"defaultManager", @"instance"]) {
+            SEL sel = NSSelectorFromString(selName);
+            if ([cls respondsToSelector:sel]) {
+                id svc = ((id (*)(id, SEL))objc_msgSend)(cls, sel);
+                if (svc) return svc;
+            }
+        }
+    } @catch (__unused NSException *e) {}
+    return nil;
+}
+
+/// 未缓存视频直连原生高速通道：触发原生下载后轮询本地路径，失败回退 URL 下载
+- (BOOL)tryNativeVideoChannelWithFallbackURLs:(NSArray<NSURL *> *)urls {
+    NSString *ready = [self localVideoPathIfReady];
+    if (ready) {
+        YSLog(@"native video cached path=%@", ready);
+        [self updateProgress:1.0];
+        [self finishWithFiles:@[ready]];
+        return YES;
+    }
+    BOOL triggered = NO;
+    id mediaItem = self.moment.mediaItem;
+    for (NSString *selName in @[@"startDownload", @"downloadSight",
+                                @"startDownloadSight", @"downloadMedia",
+                                @"startDownloadMedia", @"download"]) {
+        SEL sel = NSSelectorFromString(selName);
+        if (mediaItem && [mediaItem respondsToSelector:sel]) {
+            @try {
+                ((void (*)(id, SEL))objc_msgSend)(mediaItem, sel);
+                YSLog(@"native video trigger mediaItem %@", selName);
+                triggered = YES;
+                break;
+            } @catch (NSException *e) {
+                YSLog(@"native video trigger %@ exception %@", selName, e.reason);
+            }
+        }
+    }
+    if (!triggered && mediaItem) {
+        for (NSString *clsName in @[@"WCDownloadMgr", @"WCMediaDownloadMgr",
+                                    @"MMDownloadMgr", @"SightDownloadMgr",
+                                    @"WCVideoDownloadMgr"]) {
+            id mgr = [self nativeServiceForClassName:clsName];
+            if (!mgr) continue;
+            for (NSString *selName in @[@"downloadMediaItem:",
+                                        @"startDownloadMediaItem:",
+                                        @"downloadSightWithMediaItem:",
+                                        @"addDownloadTaskWithMediaItem:",
+                                        @"downloadWithMediaItem:"]) {
+                SEL sel = NSSelectorFromString(selName);
+                if ([mgr respondsToSelector:sel]) {
+                    @try {
+                        ((void (*)(id, SEL, id))objc_msgSend)(mgr, sel, mediaItem);
+                        YSLog(@"native video trigger %@ %@", clsName, selName);
+                        triggered = YES;
+                        break;
+                    } @catch (NSException *e) {
+                        YSLog(@"native video trigger %@ %@ exception %@",
+                              clsName, selName, e.reason);
+                    }
+                }
+            }
+            if (triggered) break;
+        }
+    }
+    if (!triggered) {
+        YSLog(@"native video channel unavailable, fallback url download");
+        return NO;
+    }
+    _nativePollCount = 0;
+    _nativeLastSize = 0;
+    _nativeStableCount = 0;
+    [self pollNativeVideoWithFallbackURLs:urls];
+    return YES;
+}
+
+- (void)pollNativeVideoWithFallbackURLs:(NSArray<NSURL *> *)urls {
+    if (_finished) return;
+    _nativePollCount++;
+    NSString *path = [self localVideoPathIfReady];
+    unsigned long long size = 0;
+    if (path) {
+        size = [[[NSFileManager defaultManager]
+            attributesOfItemAtPath:path error:nil][NSFileSize]
+            unsignedLongLongValue];
+    }
+    if (size > 0 && size == _nativeLastSize) {
+        _nativeStableCount++;
+    } else {
+        _nativeStableCount = 0;
+    }
+    _nativeLastSize = size;
+    [self updateProgress:MIN(0.9, 0.1 + _nativePollCount * 0.02)];
+    if (path && _nativeStableCount >= 2) {
+        YSLog(@"native video ready path=%@ bytes=%llu polls=%lu",
+              path, size, (unsigned long)_nativePollCount);
+        [self updateProgress:1.0];
+        [self finishWithFiles:@[path]];
+        return;
+    }
+    if (_nativePollCount >= 66) { // 约 20 秒超时回退
+        YSLog(@"native video poll timeout, fallback url download");
+        _downloadURLs = urls;
+        _downloadedFiles = [NSMutableArray array];
+        _downloadIndex = 0;
+        _variantIndex = 0;
+        _isVideoDownload = YES;
+        _session = [NSURLSession sessionWithConfiguration:
+                        [NSURLSessionConfiguration defaultSessionConfiguration]
+                                                 delegate:self
+                                            delegateQueue:nil];
+        [self startNextDownload];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)(0.3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [weakSelf pollNativeVideoWithFallbackURLs:urls];
+    });
 }
 
 - (void)publish {
@@ -874,7 +1207,26 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
         [self finishWithFiles:files];
         return;
     }
-    // 逐个下载并显示进度百分比
+    if (isVideo) {
+        if ([self tryNativeVideoChannelWithFallbackURLs:urls]) return;
+    } else {
+        NSArray<NSString *> *nativePaths = [self nativeCachedImagePaths];
+        NSUInteger want = self.moment.mediaCount > 0
+            ? self.moment.mediaCount : urls.count;
+        if (nativePaths.count >= want && want > 0) {
+            YSLog(@"native cached images hit %lu/%lu",
+                  (unsigned long)nativePaths.count, (unsigned long)want);
+            [self updateProgress:1.0];
+            [self finishWithFiles:[nativePaths subarrayWithRange:
+                NSMakeRange(0, want)]];
+            return;
+        }
+        if (urls.count > 1) {
+            [self downloadImagesConcurrently:urls];
+            return;
+        }
+    }
+    // 单图/视频回退：逐个下载并显示进度百分比
     _downloadURLs = urls;
     _downloadedFiles = [NSMutableArray array];
     _downloadIndex = 0;
@@ -998,6 +1350,8 @@ didCompleteWithError:(NSError *)error {
 }
 
 - (void)finishWithFiles:(NSArray<NSString *> *)files {
+    if (_finished) return;
+    _finished = YES;
     [_spinner stopAnimating];
     NSArray<UIImage *> *fallback = self.moment.fallbackImages;
     if (self.moment.mediaCount > 0 &&
@@ -1619,6 +1973,30 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                 if ([wraps isKindOfClass:[NSArray class]]) {
                     moment.mediaCount = ((NSArray *)wraps).count;
                 }
+                // 收集全部媒体的原生缓存路径，多图优先直用免下载
+                if ([wraps isKindOfClass:[NSArray class]]) {
+                    NSMutableArray<NSString *> *nativePaths =
+                        [NSMutableArray array];
+                    for (id wrap in (NSArray *)wraps) {
+                        @try {
+                            id item = [wrap valueForKey:@"mediaItem"];
+                            SEL dataSel = NSSelectorFromString(@"pathForData");
+                            if (item && [item respondsToSelector:dataSel]) {
+                                id path = ((id (*)(id, SEL))objc_msgSend)(
+                                    item, dataSel);
+                                if ([path isKindOfClass:[NSString class]] &&
+                                    [(NSString *)path length] > 0) {
+                                    [nativePaths addObject:path];
+                                }
+                            }
+                        } @catch (__unused NSException *e) {}
+                    }
+                    if (nativePaths.count > 0) {
+                        moment.nativeImagePaths = nativePaths;
+                        YSLog(@"nativeImagePaths count=%lu",
+                              (unsigned long)nativePaths.count);
+                    }
+                }
                 id firstWrap = [wraps isKindOfClass:[NSArray class]]
                     ? ((NSArray *)wraps).firstObject : nil;
                 if (firstWrap) {
@@ -1650,8 +2028,15 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         @try {
             id contentObj = [moment.dataItem valueForKey:@"contentObj"];
             NSInteger type = [[contentObj valueForKey:@"type"] integerValue];
-            YSLog(@"moment type=%ld", (long)type);
-            if (type != 1 && type != 2 && type != 15 && type > 0) {
+            NSString *contentCls = contentObj
+                ? NSStringFromClass([contentObj class]) : @"(nil)";
+            BOOL looksFinder = [contentCls containsString:@"Finder"] ||
+                [moment.text hasPrefix:@"v2_"];
+            YSLog(@"moment type=%ld contentObj=%@ finder=%d",
+                  (long)type, contentCls, looksFinder);
+            // 视频号/链接/音乐/小程序等非图文/纯文/视频类型走原生转发页
+            if ((type != 1 && type != 2 && type != 15 && type > 0) ||
+                (looksFinder && type != 1 && type != 15)) {
                 Class fwdCls = NSClassFromString(@"WCForwardViewController");
                 SEL initSel = NSSelectorFromString(@"initWithDataItem:");
                 if ([fwdCls instancesRespondToSelector:initSel]) {
@@ -1666,7 +2051,7 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                         [presenter presentViewController:nav
                                                 animated:YES
                                               completion:nil];
-                        YSLog(@"forward VC presented type=%ld", (long)type);
+                        YSLog(@"forward VC presented type=%ld finder=%d", (long)type, looksFinder);
                         return;
                     }
                 }

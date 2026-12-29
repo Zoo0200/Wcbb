@@ -13,6 +13,7 @@
 @property (nonatomic, copy) NSString *sightPath;
 @property (nonatomic, assign) NSUInteger mediaCount;
 @property (nonatomic, strong) id mediaItem;
+@property (nonatomic, copy) NSArray<NSString *> *nativeImagePaths;
 @end
 
 @interface YSForwardManager : NSObject

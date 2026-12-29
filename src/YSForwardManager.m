@@ -463,6 +463,20 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                                              forKey:@"thumbImg"];
                             } @catch (__unused NSException *e) {}
                         }
+                        @try {
+                            NSString *resolved = [firstItem valueForKey:@"videoPath"];
+                            if (resolved.length > 0 &&
+                                ![NSFileManager.defaultManager
+                                    fileExistsAtPath:resolved]) {
+                                [NSFileManager.defaultManager
+                                    createDirectoryAtPath:resolved.stringByDeletingLastPathComponent
+                                    withIntermediateDirectories:YES
+                                    attributes:nil error:nil];
+                                [NSFileManager.defaultManager copyItemAtPath:draftPath
+                                                                      toPath:resolved
+                                                                       error:nil];
+                            }
+                        } @catch (__unused NSException *e) {}
                         YSLog(@"draft item paths set %@ videoPath=%@ thumb=%@",
                               firstItem,
                               [firstItem valueForKey:@"videoPath"],

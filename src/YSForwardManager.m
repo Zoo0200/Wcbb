@@ -520,6 +520,15 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                         compose = ((id (*)(id, SEL, id))objc_msgSend)(
                             [cls alloc], initSightSel, draft);
                     }
+                    for (NSString *selName in @[@"persistDraft", @"saveDraft"]) {
+                        SEL sel = NSSelectorFromString(selName);
+                        if ([draft respondsToSelector:sel]) {
+                            @try {
+                                ((void (*)(id, SEL))objc_msgSend)(draft, sel);
+                                YSLog(@"draft %@", selName);
+                            } @catch (__unused NSException *e) {}
+                        }
+                    }
                     YSLog(@"compose initWithSightDraft ok=%d", compose != nil);
                     if (compose) {
                         SEL sel = NSSelectorFromString(

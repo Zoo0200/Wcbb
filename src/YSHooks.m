@@ -272,7 +272,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"暴暴助手", @"2.3.3", [YSSettingsViewController class]);
+        @"暴暴助手", @"2.3.4", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -340,56 +340,22 @@ static void YSReapplyMenuLayout(UIView *candidate) {
 /// 靠 layoutSubviews 每次布局时纠正）
 static BOOL YSMenuFixing = NO;
 static void YSFixMenuLayoutNow(UIView *candidate) {
+    // 展开/收起动画期间绝不改菜单 frame（与微信动画打架就是跳动根源），
+    // 只把转发按钮/分隔线钉在右端；加宽在 show 时同步完成一次。
     if (!candidate || YSMenuFixing) return;
     UIButton *button = [candidate viewWithTag:9912];
     if (!button || button.superview != candidate) return;
     CGFloat addWidth = 64;
-    CGFloat orig = [objc_getAssociatedObject(candidate, kYSMenuOrigWidthKey) doubleValue];
-    if (orig <= 0) return;
-    UIView *parent0 = candidate.superview;
-    if (candidate.hidden || candidate.alpha < 0.1 ||
-        (parent0 && (parent0.hidden || parent0.alpha < 0.1))) {
-        // 菜单隐藏/关闭动画中：恢复原始尺寸，别干扰微信的状态机
-        YSMenuFixing = YES;
-        if (candidate.bounds.size.width > orig + 1) {
-            CGRect f = candidate.frame; f.size.width = orig; candidate.frame = f;
-        }
-        CGFloat parentOrig0 = parent0
-            ? [objc_getAssociatedObject(parent0, kYSMenuOrigWidthKey) doubleValue] : 0;
-        if (parent0 && parentOrig0 > 0 &&
-            parent0.bounds.size.width > parentOrig0 + 1) {
-            CGRect pf = parent0.frame;
-            pf.origin.x += (parent0.bounds.size.width - parentOrig0);
-            pf.size.width = parentOrig0;
-            parent0.frame = pf;
-        }
-        YSMenuFixing = NO;
-        return;
-    }
+    if (candidate.bounds.size.width < addWidth + 80) return;
     YSMenuFixing = YES;
-    UIView *parent = candidate.superview;
-    CGFloat parentOrig = parent
-        ? [objc_getAssociatedObject(parent, kYSMenuOrigWidthKey) doubleValue] : 0;
-    if (parent && parentOrig > 0 &&
-        parent.bounds.size.width < parentOrig + addWidth - 1) {
-        CGRect pf = parent.frame;
-        pf.origin.x -= (parentOrig + addWidth - parent.bounds.size.width);
-        pf.size.width = parentOrig + addWidth;
-        parent.frame = pf;
-    }
-    if (candidate.bounds.size.width < orig + addWidth - 1) {
-        CGRect f = candidate.frame;
-        f.size.width = orig + addWidth;
-        candidate.frame = f;
-    }
-    if (candidate.bounds.size.width >= addWidth + 80) {
-        button.frame = CGRectMake(candidate.bounds.size.width - addWidth, 0,
-                                  addWidth, candidate.bounds.size.height);
-        UIView *line = [candidate viewWithTag:9911];
-        if (line && line.superview == candidate) {
-            line.frame = CGRectMake(candidate.bounds.size.width - addWidth, 8, 0.5,
-                                    candidate.bounds.size.height - 16);
-        }
+    CGRect bf = CGRectMake(candidate.bounds.size.width - addWidth, 0,
+                           addWidth, candidate.bounds.size.height);
+    if (!CGRectEqualToRect(button.frame, bf)) button.frame = bf;
+    UIView *line = [candidate viewWithTag:9911];
+    if (line && line.superview == candidate) {
+        CGRect lf = CGRectMake(candidate.bounds.size.width - addWidth, 8, 0.5,
+                               candidate.bounds.size.height - 16);
+        if (!CGRectEqualToRect(line.frame, lf)) line.frame = lf;
     }
     YSMenuFixing = NO;
 }
@@ -423,11 +389,71 @@ static void YSInstallOperateLayoutHook(void) {
     YSLog(@"operate layout hook installed");
 }
 
+/// show 时同步加宽一次（禁用隐式动画），展开动画只动微信自己的 transform/alpha，
+/// 不再每帧改 frame，避免底色与按钮跳动。
+static void YSWidenMenuOnce(UIView *candidate) {
+    CGFloat addWidth = 64;
+    CGFloat orig = [objc_getAssociatedObject(candidate, kYSMenuOrigWidthKey) doubleValue];
+    if (orig <= 0) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    UIView *parent = candidate.superview;
+    CGFloat parentOrig = parent
+        ? [objc_getAssociatedObject(parent, kYSMenuOrigWidthKey) doubleValue] : 0;
+    if (parent && parentOrig > 0 &&
+        parent.bounds.size.width < parentOrig + addWidth - 1) {
+        CGRect pf = parent.frame;
+        pf.origin.x -= (parentOrig + addWidth - parent.bounds.size.width);
+        pf.size.width = parentOrig + addWidth;
+        parent.frame = pf;
+    }
+    if (candidate.bounds.size.width < orig + addWidth - 1) {
+        CGRect f = candidate.frame;
+        f.size.width = orig + addWidth;
+        candidate.frame = f;
+    }
+    [CATransaction commit];
+    YSFixMenuLayoutNow(candidate);
+}
+
+static void (*YSOriginalOperateShow)(id, SEL, id, CGPoint);
+static void YSOperateShow(id self, SEL _cmd, id item, CGPoint point) {
+    if (YSOriginalOperateShow) YSOriginalOperateShow(self, _cmd, item, point);
+    if (!YSPreferences.enabled) return;
+    UIView *menu = (UIView *)self;
+    // 候选可能是 menu 本身或其内层子视图
+    if ([menu viewWithTag:9912] &&
+        [menu viewWithTag:9912].superview == menu) {
+        YSWidenMenuOnce(menu);
+    }
+    for (UIView *sub in menu.subviews) {
+        if ([sub viewWithTag:9912] &&
+            [sub viewWithTag:9912].superview == sub) {
+            YSWidenMenuOnce(sub);
+        }
+    }
+}
+
+static void YSInstallOperateShowHook(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    Class cls = NSClassFromString(@"WCOperateFloatView");
+    if (!cls) return;
+    SEL sel = NSSelectorFromString(@"showWithItemData:tipPoint:");
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) { YSLog(@"operate show hook skip no method"); return; }
+    YSOriginalOperateShow = (void *)method_getImplementation(m);
+    BOOL added = class_addMethod(cls, sel, (IMP)YSOperateShow,
+                                 method_getTypeEncoding(m));
+    if (!added) method_setImplementation(m, (IMP)YSOperateShow);
+    installed = YES;
+    YSLog(@"operate show hook installed");
+}
+
 static void YSTryInjectOperateMenu(UIView *candidate) {
     if (!candidate || !YSPreferences.enabled) return;
     if (objc_getAssociatedObject(candidate, kYSMenuInjectedKey)) {
-        // 菜单复用重开时微信会把尺寸改回去，重新加宽定位
-        YSReapplyMenuLayout(candidate);
+        YSWidenMenuOnce(candidate);
         return;
     }
     CGFloat width = candidate.bounds.size.width;
@@ -437,6 +463,7 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
         !YSViewContainsText(candidate, @"评论", 0) ||
         YSViewContainsText(candidate, @"转发", 0)) return;
     YSInstallOperateLayoutHook();
+    YSInstallOperateShowHook();
     objc_setAssociatedObject(candidate, kYSMenuInjectedKey, @YES,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     NSMutableString *chain = [NSMutableString string];
@@ -485,7 +512,7 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
         CGRectMake(candidate.bounds.size.width - addWidth, 8, 0.5,
                    candidate.bounds.size.height - 16)];
     line.tag = 9911;
-    line.backgroundColor = [UIColor colorWithWhite:1 alpha:0.25];
+    line.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.18];
     line.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
                             UIViewAutoresizingFlexibleHeight;
     [candidate addSubview:line];

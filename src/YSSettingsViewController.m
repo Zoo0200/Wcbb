@@ -150,7 +150,7 @@
     switch (section) {
         case 0: return 2;
         case 1: return 4;
-        case 2: return 3;
+        case 2: return 2;
         default: return 4;
     }
 }
@@ -167,8 +167,7 @@
             return @"点朋友圈动态右下角「··」，在「赞 / 评论」旁边点「转发」，"
                    @"图文/视频、文案、定位预填好，只需点发表。";
         case 1:
-            return @"防撤回默认开启：拦截对方撤回并保留原消息，同时记录到下方列表。"
-                   @"红包与收款只记录展示，不会自动抢红包或收款。";
+            return @"防撤回默认开启：拦截对方撤回并保留原消息，同时记录到下方列表。";
         default:
             return nil;
     }
@@ -268,17 +267,12 @@
                                   color:UIColor.systemIndigoColor
                                      on:YSPreferences.quitMonitor
                                  action:@selector(quitChanged:)];
-            default:
-                return [self switchCell:@"红包与收款记录" detail:@"只记录展示，不自动抢/收款"
-                                   icon:@"envelope.fill" color:UIColor.systemRedColor
-                                     on:YSPreferences.paymentRecord
-                                 action:@selector(paymentChanged:)];
         }
     }
     if (s == 2) {
-        NSArray *titles = @[@"撤回记录", @"退群记录", @"红包与收款"];
-        NSArray *types = @[@"revoke", @"quit", @"payment"];
-        NSArray *icons = @[@"arrow.uturn.backward", @"person.2.slash", @"list.bullet.rectangle"];
+        NSArray *titles = @[@"撤回记录", @"退群记录"];
+        NSArray *types = @[@"revoke", @"quit"];
+        NSArray *icons = @[@"arrow.uturn.backward", @"person.2.slash"];
         NSUInteger count = YSRecordsForType(types[r]).count;
         return [self actionCell:titles[r]
                          detail:[NSString stringWithFormat:@"共 %lu 条",
@@ -321,8 +315,8 @@
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSInteger s = indexPath.section, r = indexPath.row;
     if (s == 2) {
-        NSArray *titles = @[@"撤回记录", @"退群记录", @"红包与收款"];
-        NSArray *types = @[@"revoke", @"quit", @"payment"];
+        NSArray *titles = @[@"撤回记录", @"退群记录"];
+        NSArray *types = @[@"revoke", @"quit"];
         YSRecordsViewController *vc =
             [[YSRecordsViewController alloc] initWithType:types[r] title:titles[r]];
         [self.navigationController pushViewController:vc animated:YES];

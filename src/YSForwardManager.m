@@ -447,8 +447,8 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     @try { [draft setValue:videoPath forKey:@"mj_originVideoFilePath"]; }
                     @catch (__unused NSException *e) {}
                     }
-                    // MMImage 路线：封面图 + videoPath
-                    @try {
+                    // MMImage 路线已停用（变图片）
+                    if (NO) @try {
                         Class mmImageCls = NSClassFromString(@"MMImage");
                         UIImage *thumb = self.moment.fallbackImages.firstObject;
                         if (mmImageCls && thumb) {

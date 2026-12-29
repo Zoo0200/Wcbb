@@ -405,6 +405,19 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             [item setValue:draftPath forKey:@"videoPath"];
                         }
                         YSLog(@"draftItem=%@", item);
+                        @try {
+                            UIImage *thumb = self.moment.fallbackImages.firstObject;
+                            if (thumb) {
+                                NSString *thumbPath = [NSTemporaryDirectory()
+                                    stringByAppendingPathComponent:
+                                        [NSString stringWithFormat:@"%@.jpg",
+                                            NSUUID.UUID.UUIDString]];
+                                [UIImageJPEGRepresentation(thumb, 0.9)
+                                    writeToFile:thumbPath atomically:YES];
+                                [item setValue:thumbPath forKey:@"thumbPath"];
+                            }
+                            [draft setValue:NSUUID.UUID.UUIDString forKey:@"draftID"];
+                        } @catch (__unused NSException *e) {}
                         [draft setValue:[NSMutableArray arrayWithObject:item]
                                  forKey:@"itemAry"];
                     } @catch (NSException *e) {

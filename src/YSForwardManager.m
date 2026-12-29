@@ -370,7 +370,21 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
             SEL initSightSel = NSSelectorFromString(@"initWithSightDraft:");
             if (draftClass && [cls instancesRespondToSelector:initSightSel]) {
                 @try {
-                    id draft = [[draftClass alloc] init];
+                    id draft = nil;
+                    SEL urlFactory = NSSelectorFromString(@"draftWithVideoURL:");
+                    SEL pathFactory = NSSelectorFromString(@"draftWithVideoPath:");
+                    if ([draftClass respondsToSelector:urlFactory]) {
+                        draft = ((id (*)(id, SEL, id))objc_msgSend)(
+                            draftClass, urlFactory,
+                            [NSURL fileURLWithPath:videoPath]);
+                        YSLog(@"draftWithVideoURL draft=%@", draft);
+                    }
+                    if (!draft && [draftClass respondsToSelector:pathFactory]) {
+                        draft = ((id (*)(id, SEL, id))objc_msgSend)(
+                            draftClass, pathFactory, videoPath);
+                        YSLog(@"draftWithVideoPath draft=%@", draft);
+                    }
+                    if (!draft) draft = [[draftClass alloc] init];
                     NSString *draftPath = videoPath ?: self.moment.sightPath;
                     YSLog(@"draftPath=%@", draftPath);
                     YSLogClassInfo(NSClassFromString(@"SightDraftItem"),

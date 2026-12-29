@@ -293,9 +293,11 @@ static id YSOriginalMessage(id manager, NSString *session, NSString *identifier)
         inv.selector = sel;
         [inv setArgument:&session atIndex:2];
         [inv setArgument:&messageID atIndex:3];
+        YSLog(@"newMessage invoke begin type=%u", type);
         [inv invoke];
         __unsafe_unretained id result = nil;
         [inv getReturnValue:&result];
+        YSLog(@"newMessage result=%@", result);
         return result;
     } @catch (__unused NSException *e) { return nil; }
 }
@@ -708,9 +710,11 @@ static id YSCallObject(id target, NSString *name, NSArray *args) {
             id a = args[i] == [NSNull null] ? nil : args[i];
             [inv setArgument:&a atIndex:i + 2];
         }
+        YSLog(@"newMessage invoke begin type=%u", type);
         [inv invoke];
         __unsafe_unretained id result = nil;
         [inv getReturnValue:&result];
+        YSLog(@"newMessage result=%@", result);
         return result;
     } @catch (__unused NSException *e) { return nil; }
 }
@@ -943,8 +947,10 @@ static id YSNewMessage(unsigned int type) {
     const char *t = [sig getArgumentTypeAtIndex:2];
     if (!strchr("iIlLqQ@", t[0])) return nil;
     @try {
+        id allocated = [cls alloc];
+        YSLog(@"newMessage allocated=%@", allocated);
         NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
-        inv.target = [cls alloc];
+        inv.target = allocated;
         inv.selector = sel;
         uint64_t wide = type;
         id boxed = @(type);
@@ -955,9 +961,11 @@ static id YSNewMessage(unsigned int type) {
         void *arg = t[0] == '@' ? (void *)&boxed
             : (width == sizeof(wide) ? (void *)&wide : (void *)&type);
         [inv setArgument:arg atIndex:2];
+        YSLog(@"newMessage invoke begin type=%u", type);
         [inv invoke];
         __unsafe_unretained id result = nil;
         [inv getReturnValue:&result];
+        YSLog(@"newMessage result=%@", result);
         return result;
     } @catch (__unused NSException *e) { return nil; }
 }
@@ -981,10 +989,14 @@ static BOOL YSSubmitTextViaManager(id wrap, NSString *text) {
           mgr ? NSStringFromClass([mgr class]) : @"(nil)", own, session);
     if (!mgr || !own.length || !session.length || !text.length) return NO;
     @try {
+        YSLog(@"repeat step newMessage");
         id fresh = YSNewMessage(1);
+        YSLog(@"repeat step fresh=%@", fresh);
         if (!fresh) return NO;
         YSPrepareWrap(fresh, own, session);
+        YSLog(@"repeat step prepared");
         [fresh setValue:text forKey:@"m_nsContent"];
+        YSLog(@"repeat step AddMsg begin");
         BOOL ok = YSPerform(mgr, @"AddMsg:MsgWrap:", @[session, fresh]);
         YSLog(@"repeat AddMsg ok=%d", ok);
         return ok;
@@ -1199,8 +1211,12 @@ static id YSActiveVoiceFlow = nil;
                      [label length] ? label : session;
     self.finished = YES;
     UIViewController *presenter = self.presenter;
+    YSLog(@"voice confirm dismiss begin presenter=%@", presenter);
     [picker.navigationController dismissViewControllerAnimated:YES
         completion:^{
+            YSLog(@"voice confirm dismiss done presenter=%@ window=%@ presented=%@",
+                  presenter, presenter.viewIfLoaded.window,
+                  presenter.presentedViewController);
             if (!presenter.viewIfLoaded.window ||
                 presenter.presentedViewController) {
                 YSLog(@"voice confirm skipped presenter unavailable");
@@ -1221,8 +1237,9 @@ static id YSActiveVoiceFlow = nil;
                     YSShowToast(ok ? @"语音已转发"
                                    : @"语音转发失败（已记日志）");
                 }]];
+            YSLog(@"voice confirm present begin");
             [presenter presentViewController:alert animated:YES
-                                  completion:nil];
+                                  completion:^{ YSLog(@"voice confirm presented"); }];
         }];
 }
 - (void)OnSelectSessions:(NSArray *)contacts

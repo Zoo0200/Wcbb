@@ -458,6 +458,12 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             BOOL valid = ((BOOL (*)(id, SEL))objc_msgSend)(draft, validSel);
                             YSLog(@"sightResourceValid=%d", valid);
                         }
+                        SEL submitSel = NSSelectorFromString(
+                            @"submitTimelineVideoDraft:controller:item:");
+                        YSLog(@"submit responds compose=%d facadeClass=%d",
+                              [compose respondsToSelector:submitSel],
+                              [NSClassFromString(@"WCFacade")
+                                  instancesRespondToSelector:submitSel]);
                         SEL processSel = NSSelectorFromString(@"processSightDraft:");
                         if ([compose respondsToSelector:processSel]) {
                             ((void (*)(id, SEL, id))objc_msgSend)(compose, processSel, draft);

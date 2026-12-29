@@ -25,6 +25,7 @@ static NSMutableDictionary *YSLoadRecords(void) {
 }
 
 static void YSAddRecord(NSString *type, NSString *title, NSString *detail) {
+    @synchronized ([NSString class]) {
     @try {
         NSMutableDictionary *all = YSLoadRecords();
         NSMutableArray *list = [all[type] mutableCopy] ?: [NSMutableArray array];
@@ -39,6 +40,7 @@ static void YSAddRecord(NSString *type, NSString *title, NSString *detail) {
         all[type] = list;
         [all writeToFile:YSRecordsPath() atomically:YES];
     } @catch (__unused NSException *e) {}
+    }
 }
 
 NSArray<NSDictionary *> *YSRecordsForType(NSString *type) {
@@ -74,7 +76,7 @@ void YSShowToast(NSString *text) {
         label.numberOfLines = 2;
         label.layer.cornerRadius = 18;
         label.layer.masksToBounds = YES;
-        CGFloat width = MIN(window.bounds.size.width - 48, 340);
+        CGFloat width = MAX(120, MIN(window.bounds.size.width - 48, 340));
         label.frame = CGRectMake((window.bounds.size.width - width) / 2,
                                  window.safeAreaInsets.top + 12, width, 44);
         label.alpha = 0;
@@ -128,11 +130,13 @@ static void YSCacheWrap(id wrap) {
     NSString *summary = type == 1 ? content
         : [NSString stringWithFormat:@"[消息类型 %ld]", (long)type];
     NSMutableDictionary *cache = YSMessageCache();
+    @synchronized (cache) {
     cache[from] = summary;
     id msgId = YSSafeValue(wrap, @"m_n64MesSvrID")
         ?: YSSafeValue(wrap, @"m_uiMesLocalID");
     if (msgId) cache[[msgId description]] = summary;
     if (cache.count > 500) [cache removeAllObjects];
+    }
 }
 
 static NSString *YSDescribeWrap(id wrap) {
@@ -193,7 +197,17 @@ static BOOL YSHook(Class cls, NSString *selName, IMP replacement, IMP *original)
         return NO;
     }
     SEL sel = NSSelectorFromString(selName);
-    Method method = class_getInstanceMethod(cls, sel);
+    Method method = NULL;
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    for (unsigned int i = 0; i < count; i++)
+        if (method_getName(methods[i]) == sel) method = methods[i];
+    free(methods);
+    if (!method && class_getInstanceMethod(cls, sel)) {
+        YSLog(@"chat hook skip inherited %@ %@ (superclass hook covers)",
+              NSStringFromClass(cls), selName);
+        return NO;
+    }
     if (!method) {
         YSLog(@"chat hook skip, %@ has no %@", NSStringFromClass(cls), selName);
         return NO;
@@ -291,6 +305,7 @@ static id YSOriginalMessage(id manager, NSString *session, NSString *identifier)
         NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
         inv.target = manager;
         inv.selector = sel;
+        [inv retainArguments];
         [inv setArgument:&session atIndex:2];
         [inv setArgument:&messageID atIndex:3];
         YSLog(@"invoke begin");
@@ -706,6 +721,7 @@ static id YSCallObject(id target, NSString *name, NSArray *args) {
         NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
         inv.target = target;
         inv.selector = sel;
+        [inv retainArguments];
         for (NSUInteger i = 0; i < args.count; i++) {
             id a = args[i] == [NSNull null] ? nil : args[i];
             [inv setArgument:&a atIndex:i + 2];
@@ -731,6 +747,7 @@ static BOOL YSPerform(id target, NSString *name, NSArray *args) {
         NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
         inv.target = target;
         inv.selector = sel;
+        [inv retainArguments];
         for (NSUInteger i = 0; i < args.count; i++) {
             id a = args[i] == [NSNull null] ? nil : args[i];
             [inv setArgument:&a atIndex:i + 2];
@@ -832,6 +849,7 @@ static id YSMakeMenuItem(id target, NSString *title, SEL action,
             NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
             inv.target = item;
             inv.selector = setAction;
+            [inv retainArguments];
             [inv setArgument:&action atIndex:2];
             [inv invoke];
             okAction = YES;
@@ -849,6 +867,8 @@ static id YSMakeMenuItem(id target, NSString *title, SEL action,
     BOOL iconOK = icon && YSPerform(item, @"setIconImage:", @[icon]);
     objc_setAssociatedObject(item, kYSMenuMarkKey, NSStringFromSelector(action),
                              OBJC_ASSOCIATION_COPY_NONATOMIC);
+    objc_setAssociatedObject(item, kYSFlowKey, target,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     id readIcon = YSSafeValue(item, @"iconImage");
     YSLog(@"menu item title=%@ menuType=%@ iconSet=%d iconRead=%@ size=%@",
           title, YSSafeValue(item, @"_menuType"), iconOK,
@@ -952,6 +972,7 @@ static id YSNewMessage(unsigned int type) {
         NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
         inv.target = allocated;
         inv.selector = sel;
+        [inv retainArguments];
         uint64_t wide = type;
         id boxed = @(type);
         NSUInteger width = 0;
@@ -1011,7 +1032,7 @@ static NSNumber *YSRegexNumber(NSString *xml, NSString *pattern) {
         regularExpressionWithPattern:pattern options:0 error:NULL];
     NSTextCheckingResult *m = [re firstMatchInString:xml options:0
                                                range:NSMakeRange(0, xml.length)];
-    if (!m) return nil;
+    if (!m || m.numberOfRanges < 2) return nil;
     return @([[xml substringWithRange:[m rangeAtIndex:1]] longLongValue]);
 }
 
@@ -1168,6 +1189,7 @@ static BOOL YSSubmitVoice(NSDictionary *voice, NSString *own,
         NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
         inv.target = sender;
         inv.selector = resendSel;
+        [inv retainArguments];
         [inv setArgument:&session atIndex:2];
         [inv setArgument:&wrap atIndex:3];
         [inv invoke];
@@ -1189,6 +1211,7 @@ static BOOL YSSubmitVoice(NSDictionary *voice, NSString *own,
 
 #pragma mark 语音转发 flow（picker delegate）
 
+static UIViewController *YSPresenterForSource(id source);
 @interface YSVoiceFlow : NSObject
 @property (nonatomic, copy) NSDictionary *voice;
 @property (nonatomic, copy) NSString *account;
@@ -1210,6 +1233,7 @@ static id YSActiveVoiceFlow = nil;
     NSString *name = [label isKindOfClass:[NSString class]] &&
                      [label length] ? label : session;
     self.finished = YES;
+    YSVoiceFlow *flow = self;
     UIViewController *presenter = self.presenter;
     YSLog(@"voice confirm dismiss begin presenter=%@", presenter);
     [picker.navigationController dismissViewControllerAnimated:YES
@@ -1217,11 +1241,15 @@ static id YSActiveVoiceFlow = nil;
             YSLog(@"voice confirm dismiss done presenter=%@ window=%@ presented=%@",
                   presenter, presenter.viewIfLoaded.window,
                   presenter.presentedViewController);
-            if (!presenter.viewIfLoaded.window ||
-                presenter.presentedViewController) {
+            UIViewController *host = presenter;
+            if (!host.viewIfLoaded.window || host.presentedViewController)
+                host = YSPresenterForSource(nil);
+            if (!host.viewIfLoaded.window ||
+                host.presentedViewController) {
                 YSLog(@"voice confirm skipped presenter unavailable");
                 return;
             }
+            presenter = host;
             UIAlertController *alert = [UIAlertController
                 alertControllerWithTitle:@"转发语音"
                 message:[NSString stringWithFormat:
@@ -1232,7 +1260,7 @@ static id YSActiveVoiceFlow = nil;
             [alert addAction:[UIAlertAction actionWithTitle:@"发送"
                 style:UIAlertActionStyleDefault
                 handler:^(__unused UIAlertAction *action) {
-                    BOOL ok = YSSubmitVoice(self.voice, self.account, session);
+                    BOOL ok = YSSubmitVoice(flow.voice, flow.account, session);
                     YSLog(@"voice submit ok=%d session=%@", ok, session);
                     YSShowToast(ok ? @"语音已转发"
                                    : @"语音转发失败（已记日志）");
@@ -1319,6 +1347,7 @@ static UIViewController *YSPresenterForSource(id source) {
                     [NSInvocation invocationWithMethodSignature:sig];
                 inv.target = controller;
                 inv.selector = NSSelectorFromString(name);
+                [inv retainArguments];
                 [inv setArgument:&text atIndex:2];
                 id empty = nil;
                 BOOL pasted = NO;
@@ -1510,7 +1539,8 @@ static void YSShowMenu(id self, SEL _cmd, id items) {
             merged = hasOurs ? items : YSMenuItems(self, _cmd, NULL);
             // YSMenuItems 无原数组时只含我们的项，需与 incoming 合并去重
             NSMutableArray *all = [items mutableCopy];
-            for (id item in (NSArray *)merged)
+            for (id item in ([merged isKindOfClass:[NSArray class]]
+                                  ? (NSArray *)merged : @[]))
                 if (![all containsObject:item]) [all addObject:item];
             merged = all;
         }
@@ -1521,6 +1551,7 @@ static void YSShowMenu(id self, SEL _cmd, id items) {
 #pragma mark - 安装
 
 void YSInstallChatFeatures(void) {
+    @synchronized ([NSObject class]) {
     // 类可能延迟加载：可重复调用，已装的跳过，未装的重试
     if (!YSOrigAddMsg)
         YSHook(NSClassFromString(@"CMessageMgr"), @"AsyncOnAddMsg:MsgWrap:",
@@ -1556,4 +1587,5 @@ void YSInstallChatFeatures(void) {
           YSOrigGroupMgrSet != NULL,
           YSOrigMenuItemsBase != NULL, YSOrigMenuItemsText != NULL,
           YSOrigMenuItemsVoice != NULL);
+    }
 }

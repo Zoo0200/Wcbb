@@ -402,11 +402,23 @@ static id YSMakeMenuItem(id target, NSString *title, SEL action) {
             okAction = YES;
         } @catch (__unused NSException *e) {}
     }
-    // 图标由 _menuType 决定（对照 chunqing：复读 21067、转发语音 21068）
+    // 图标：_menuType + setIconImage: SF Symbol（对照 chunqing AddMenuItem）
+    BOOL isRepeat = [title isEqualToString:@"复读"];
     @try {
-        [item setValue:@([title isEqualToString:@"复读"] ? 21067 : 21068)
-                forKey:@"_menuType"];
+        [item setValue:@(isRepeat ? 21067 : 21068) forKey:@"_menuType"];
     } @catch (__unused NSException *e) {}
+    UIImage *icon = [UIImage systemImageNamed:
+        isRepeat ? @"repeat" : @"arrowshape.turn.up.right"];
+    BOOL iconOK = NO;
+    SEL iconSel = NSSelectorFromString(@"setIconImage:");
+    if (icon && [item respondsToSelector:iconSel]) {
+        @try {
+            ((void (*)(id, SEL, id))objc_msgSend)(item, iconSel, icon);
+            iconOK = YES;
+        } @catch (__unused NSException *e) {}
+    }
+    YSLog(@"menu item title=%@ iconSet=%d menuType=%@",
+          title, iconOK, YSSafeValue(item, @"_menuType"));
     if (!okTarget || !okAction) {
         YSLog(@"menu item target/action set failed title=%@", title);
         return nil;
@@ -419,6 +431,47 @@ static id YSMakeMenuItem(id target, NSString *title, SEL action) {
 - (void)ys_voiceForward:(id)sender;
 @end
 
+static id YSLastChatVC = nil;
+static BOOL YSCanSend(id obj) {
+    for (NSString *name in @[@"AsyncSendMessage:replyingMsg:referPartialInfo:isPasted:",
+                             @"AsyncSendMessage:replyingMsg:isPasted:",
+                             @"AsyncSendMessage:"]) {
+        if ([obj respondsToSelector:NSSelectorFromString(name)]) return YES;
+    }
+    return NO;
+}
+static id YSFindChatVC(id source) {
+    if (!source) return nil;
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:source];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (NSUInteger i = 0; i < queue.count && i < 60; i++) {
+        id obj = queue[i];
+        if (!obj || [seen containsObject:obj]) continue;
+        [seen addObject:obj];
+        if (YSCanSend(obj)) return obj;
+        for (NSString *key in @[@"viewController", @"m_viewController",
+                                @"_delegate", @"m_delegate", @"delegate",
+                                @"m_viewModel", @"parentViewModel"]) {
+            id next = YSSafeValue(obj, key);
+            if (next && next != obj &&
+                ![next isKindOfClass:[NSString class]] &&
+                ![next isKindOfClass:[NSNumber class]])
+                [queue addObject:next];
+        }
+        if ([obj isKindOfClass:[UIResponder class]]) {
+            id next = [(UIResponder *)obj nextResponder];
+            if (next) [queue addObject:next];
+        }
+        if ([obj isKindOfClass:[UIViewController class]]) {
+            UIViewController *vc = obj;
+            if (vc.parentViewController) [queue addObject:vc.parentViewController];
+            if (vc.presentingViewController) [queue addObject:vc.presentingViewController];
+            for (UIViewController *child in vc.childViewControllers)
+                [queue addObject:child];
+        }
+    }
+    return nil;
+}
 static UIViewController *YSViewControllerOfView(UIView *view) {
     UIResponder *r = view;
     while (r) {
@@ -547,7 +600,12 @@ static id YSService(NSString *name) {
     }];
 }
 - (void)OnSelectSessions:(NSArray *)contacts SessionSelectController:(UIViewController *)picker {
+    YSLog(@"voice picker selected sessions count=%lu", (unsigned long)contacts.count);
     [self OnSelectSession:contacts.firstObject SessionSelectController:picker];
+}
+- (void)OnSelectSessionCancel:(UIViewController *)picker {
+    YSLog(@"voice picker cancelled");
+    [picker.navigationController dismissViewControllerAnimated:YES completion:nil];
 }
 @end
 
@@ -564,8 +622,8 @@ static id YSService(NSString *name) {
             YSLog(@"repeat no text wrap=%@", wrap);
             return;
         }
-        UIViewController *vc = [self isKindOfClass:[UIView class]]
-            ? YSViewControllerOfView((UIView *)self) : nil;
+        id vc = YSFindChatVC(self) ?: YSLastChatVC;
+        YSLog(@"repeat chatVC=%@", vc ? NSStringFromClass([vc class]) : @"(nil)");
         // 聊天页发送接口（参考仓库自检清单），逐个探测
         NSArray<NSString *> *candidates = @[
             @"AsyncSendMessage:replyingMsg:referPartialInfo:isPasted:",
@@ -601,8 +659,11 @@ static id YSService(NSString *name) {
 - (void)ys_voiceForward:(id)sender {
     @try {
         id wrap = objc_getAssociatedObject(self, kYSWrapKey) ?: YSLastWrap;
-        UIViewController *vc = [self isKindOfClass:[UIView class]]
-            ? YSViewControllerOfView((UIView *)self) : nil;
+        id found = YSFindChatVC(self) ?: YSLastChatVC;
+        UIViewController *vc = [found isKindOfClass:[UIViewController class]]
+            ? found
+            : ([self isKindOfClass:[UIView class]]
+                ? YSViewControllerOfView((UIView *)self) : nil);
         // 原生转发：先弹联系人选择，选完走 forwardNoConfirmForMsgList:toContacts:
         Class pickerCls = NSClassFromString(@"SessionSelectController")
             ?: NSClassFromString(@"MultiSelectContactsViewController");
@@ -622,10 +683,17 @@ static id YSService(NSString *name) {
             flow.wrap = wrap;
             flow.presenter = vc;
             UIViewController *picker = [[pickerCls alloc] init];
-            SEL delSel = NSSelectorFromString(@"setM_delegate:");
-            if ([picker respondsToSelector:delSel]) {
-                ((void (*)(id, SEL, id))objc_msgSend)(picker, delSel, flow);
+            BOOL delegateOK = NO;
+            for (NSString *delName in @[@"setM_delegate:", @"setDelegate:"]) {
+                SEL delSel = NSSelectorFromString(delName);
+                if ([picker respondsToSelector:delSel]) {
+                    ((void (*)(id, SEL, id))objc_msgSend)(picker, delSel, flow);
+                    delegateOK = YES;
+                    YSLog(@"voice picker delegate set via %@", delName);
+                    break;
+                }
             }
+            if (!delegateOK) YSLog(@"voice picker delegate setter missing");
             @try {
                 [picker setValue:@0 forKey:@"confirmType"];
                 [picker setValue:@NO forKey:@"m_bMultiSelect"];
@@ -641,7 +709,10 @@ static id YSService(NSString *name) {
             UINavigationController *nav =
                 [[navCls alloc] initWithRootViewController:picker];
             nav.modalPresentationStyle = UIModalPresentationFullScreen;
-            [vc presentViewController:nav animated:YES completion:nil];
+            [vc presentViewController:nav animated:YES completion:^{
+                YSLog(@"voice picker presented presenter=%@",
+                      NSStringFromClass([vc class]));
+            }];
             return;
         }
         YSShowToast(@"语音转发接口未找到（已记日志）");
@@ -660,6 +731,11 @@ static id YSMenuItems(id self, SEL _cmd, YSIdIMP original) {
         NSInteger type = YSSafeInt(wrap, @"m_uiMessageType");
         NSMutableArray *list = [items isKindOfClass:[NSArray class]]
             ? [items mutableCopy] : [NSMutableArray array];
+        id chatVC = YSFindChatVC(self);
+        if (chatVC) {
+            YSLastChatVC = chatVC;
+            YSLog(@"menu chatVC=%@", NSStringFromClass([chatVC class]));
+        }
         if (wrap) {
             YSLastWrap = wrap;
             objc_setAssociatedObject(self, kYSWrapKey, wrap,

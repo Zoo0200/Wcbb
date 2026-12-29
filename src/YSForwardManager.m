@@ -592,7 +592,9 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                 Class itemClass = NSClassFromString(@"WCDataItem");
                 if (itemClass) {
                     dataItem = [[itemClass alloc] init];
-                    [compose setValue:dataItem forKey:@"postingDataItem"];
+                    if (!videoPath) {
+                        [compose setValue:dataItem forKey:@"postingDataItem"];
+                    }
                 }
             }
             if (dataItem) {

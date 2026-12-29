@@ -7,3 +7,4 @@ NSString *YSLogFilePath(void);
 void YSClearLog(void);
 NSString *YSCrashLogFilePath(void);
 void YSInstallCrashLogger(void);
+void YSClearCrashLog(void);

@@ -6,7 +6,7 @@
 
 // 设置页：普通 Grouped 样式（液态玻璃下 inset-grouped 曾崩、
 // viewDidLayoutSubviews 改 inset 曾卡死，均不用），顶部渐变卡片头，
-// 分组：朋友圈转发 / 聊天功能 / 记录管理 / 配置备份 / 运行日志。
+// 分组：朋友圈转发 / 聊天功能 / 记录管理 / 运行日志。
 
 #pragma mark - 记录列表页
 
@@ -140,25 +140,24 @@
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
-// section: 0 朋友圈 1 聊天 2 记录 3 备份 4 日志
+// section: 0 朋友圈 1 聊天 2 记录 3 日志
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 5;
+    return 4;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView
     numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case 0: return 2;
-        case 1: return 5;
+        case 1: return 4;
         case 2: return 3;
-        case 3: return 2;
-        default: return 3;
+        default: return 4;
     }
 }
 
 - (NSString *)tableView:(UITableView *)tableView
     titleForHeaderInSection:(NSInteger)section {
-    return @[@"朋友圈转发", @"聊天功能", @"记录管理", @"配置备份", @"运行日志"][section];
+    return @[@"朋友圈转发", @"聊天功能", @"记录管理", @"运行日志"][section];
 }
 
 - (NSString *)tableView:(UITableView *)tableView
@@ -170,8 +169,6 @@
         case 1:
             return @"防撤回默认开启：拦截对方撤回并保留原消息，同时记录到下方列表。"
                    @"红包与收款只记录展示，不会自动抢红包或收款。";
-        case 3:
-            return @"备份导出全部开关配置为 JSON 文件，还原时选择该文件即可。";
         default:
             return nil;
     }
@@ -288,17 +285,10 @@
                                      (unsigned long)count]
                            icon:icons[r] color:UIColor.systemGrayColor];
     }
-    if (s == 3) {
-        if (r == 0) {
-            return [self actionCell:@"备份配置" detail:@"导出开关配置 JSON 文件"
-                               icon:@"square.and.arrow.up" color:UIColor.systemBlueColor];
-        }
-        return [self actionCell:@"还原配置" detail:@"选择备份文件恢复开关"
-                           icon:@"square.and.arrow.down" color:UIColor.systemGreenColor];
-    }
-    NSArray *titles = @[@"导出运行日志", @"导出崩溃日志", @"清空运行日志"];
+    NSArray *titles = @[@"导出运行日志", @"导出崩溃日志", @"清空运行日志",
+                        @"清空崩溃日志"];
     NSArray *details = @[@"出问题时导出发给作者定位", @"闪退后导出发给作者定位",
-                         @"复现问题前先清空，日志更干净"];
+                         @"复现问题前先清空，日志更干净", @"清除已记录的闪退日志"];
     return [self actionCell:titles[r] detail:details[r]
                        icon:@"doc.text" color:UIColor.systemGrayColor];
 }
@@ -338,30 +328,16 @@
         [self.navigationController pushViewController:vc animated:YES];
         return;
     }
-    if (s == 3 && r == 0) {
-        NSData *data = [NSJSONSerialization
-            dataWithJSONObject:YSPreferences.exportDictionary
-                       options:NSJSONWritingPrettyPrinted error:nil];
-        NSString *docs = NSSearchPathForDirectoriesInDomains(
-            NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-        NSString *path = [docs stringByAppendingPathComponent:@"YSForward-backup.json"];
-        [data writeToFile:path atomically:YES];
-        [self shareFileAtPath:path];
-        return;
-    }
-    if (s == 3 && r == 1) {
-        UIDocumentPickerViewController *picker =
-            [[UIDocumentPickerViewController alloc]
-                initForOpeningContentTypes:@[UTTypeJSON, UTTypePlainText]
-                                    asCopy:YES];
-        picker.delegate = self;
-        [self presentViewController:picker animated:YES completion:nil];
-        return;
-    }
-    if (s == 4) {
+    if (s == 3) {
         if (r == 2) {
             YSClearLog();
             YSLog(@"log cleared by user");
+            [self showAlert:@"清除完成✅" message:@"运行日志已清空"];
+            return;
+        }
+        if (r == 3) {
+            YSClearCrashLog();
+            [self showAlert:@"清除完成✅" message:@"崩溃日志已清空"];
             return;
         }
         NSString *path = r == 1 ? YSCrashLogFilePath() : YSLogFilePath();

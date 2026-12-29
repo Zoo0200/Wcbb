@@ -58,26 +58,40 @@ NSString *YSCrashLogFilePath(void) {
 }
 
 static char YSCrashPath[1024];
+static int YSCrashFD = -1;
 static NSUncaughtExceptionHandler *YSPreviousHandler;
 
+void YSClearCrashLog(void) {
+    [[NSFileManager defaultManager] removeItemAtPath:YSCrashLogFilePath()
+                                               error:nil];
+    if (YSCrashFD >= 0) { close(YSCrashFD); YSCrashFD = -1; }
+    if (YSCrashPath[0]) {
+        YSCrashFD = open(YSCrashPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    }
+}
+
 static void YSWriteCrashHeader(const char *kind) {
-    int fd = open(YSCrashPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int fd = YSCrashFD;
+    if (fd < 0) fd = open(YSCrashPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd < 0) return;
-    write(fd, "\n=== YSForward crash: ", 23);
+    const char *prefix = "\n=== YSForward crash: ";
+    write(fd, prefix, strlen(prefix));
     write(fd, kind, strlen(kind));
     write(fd, " ===\n", 5);
     void *frames[64];
     int count = backtrace(frames, 64);
     backtrace_symbols_fd(frames, count, fd);
     write(fd, "\n", 1);
-    close(fd);
+    fsync(fd);
+    if (fd != YSCrashFD) close(fd);
 }
 
 static void YSSignalHandler(int sig) {
     const char *name = sig == SIGSEGV ? "SIGSEGV" :
                        sig == SIGABRT ? "SIGABRT" :
                        sig == SIGBUS  ? "SIGBUS"  :
-                       sig == SIGILL  ? "SIGILL"  : "SIGFPE";
+                       sig == SIGILL  ? "SIGILL"  :
+                       sig == SIGTRAP ? "SIGTRAP" : "SIGFPE";
     YSWriteCrashHeader(name);
     signal(sig, SIG_DFL);
     raise(sig);
@@ -88,30 +102,48 @@ static void YSExceptionHandler(NSException *exception) {
         @"\n=== YSForward crash: NSException %@ reason=%@ ===\n%@\n",
         exception.name, exception.reason,
         [exception.callStackSymbols componentsJoinedByString:@"\n"]];
-    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:
-                            YSCrashLogFilePath()];
-    if (!handle) {
-        [text writeToFile:YSCrashLogFilePath() atomically:YES
-                 encoding:NSUTF8StringEncoding error:nil];
-    } else {
-        [handle seekToEndOfFile];
-        [handle writeData:[text dataUsingEncoding:NSUTF8StringEncoding]];
-        [handle closeFile];
+    const char *utf8 = text.UTF8String;
+    int fd = YSCrashFD;
+    if (fd < 0 && YSCrashPath[0]) {
+        fd = open(YSCrashPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
     }
-    if (YSPreviousHandler) YSPreviousHandler(exception);
+    if (fd >= 0 && utf8) {
+        write(fd, utf8, strlen(utf8));
+        fsync(fd);
+        if (fd != YSCrashFD) close(fd);
+    }
+    if (YSPreviousHandler && YSPreviousHandler != YSExceptionHandler) {
+        YSPreviousHandler(exception);
+    }
 }
 
 void YSInstallCrashLogger(void) {
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
+    // 不用 dispatch_once：其他插件可能后装覆盖 handler，
+    // 每次调用都重装并链式保留原 handler。
+    if (!YSCrashPath[0]) {
         strlcpy(YSCrashPath, YSCrashLogFilePath().fileSystemRepresentation,
                 sizeof(YSCrashPath));
-        YSPreviousHandler = NSGetUncaughtExceptionHandler();
+    }
+    if (YSCrashFD < 0) {
+        YSCrashFD = open(YSCrashPath, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    }
+    NSUncaughtExceptionHandler *current = NSGetUncaughtExceptionHandler();
+    if (current != YSExceptionHandler) {
+        YSPreviousHandler = current;
         NSSetUncaughtExceptionHandler(YSExceptionHandler);
-        signal(SIGSEGV, YSSignalHandler);
-        signal(SIGABRT, YSSignalHandler);
-        signal(SIGBUS, YSSignalHandler);
-        signal(SIGILL, YSSignalHandler);
-        signal(SIGFPE, YSSignalHandler);
-    });
+    }
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = YSSignalHandler;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = 0;
+    int signals[] = {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE, SIGTRAP};
+    for (int i = 0; i < 6; i++) {
+        struct sigaction old;
+        if (sigaction(signals[i], NULL, &old) == 0 &&
+            old.sa_handler != YSSignalHandler) {
+            sigaction(signals[i], &action, NULL);
+        }
+    }
+    YSLog(@"crash logger installed fd=%d path=%s", YSCrashFD, YSCrashPath);
 }

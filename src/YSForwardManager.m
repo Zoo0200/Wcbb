@@ -365,6 +365,20 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
         UIViewController *compose = nil;
         // 注意：initWithImages:contacts: 期望的是微信图片模型而非 UIImage，
         // 传 UIImage 会崩 m_processState，改走本地路径方法
+        if (videoPath && self.moment.mediaItem) {
+            SEL fmtSel = NSSelectorFromString(@"getFormatVideoPath");
+            if ([self.moment.mediaItem respondsToSelector:fmtSel]) {
+                @try {
+                    NSString *fmt = ((id (*)(id, SEL))objc_msgSend)(
+                        self.moment.mediaItem, fmtSel);
+                    YSLog(@"getFormatVideoPath=%@", fmt);
+                    if (fmt.length > 0 &&
+                        [NSFileManager.defaultManager fileExistsAtPath:fmt]) {
+                        videoPath = fmt;
+                    }
+                } @catch (__unused NSException *e) {}
+            }
+        }
         if (videoPath) {
             NSString *docs = NSSearchPathForDirectoriesInDomains(
                 NSDocumentDirectory, NSUserDomainMask, YES).firstObject;

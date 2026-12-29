@@ -16,6 +16,7 @@ static const void *kYSMenuInjectedKey = &kYSMenuInjectedKey;
 static const void *kYSMenuOrigWidthKey = &kYSMenuOrigWidthKey;
 static const void *kYSMenuCellKey = &kYSMenuCellKey;
 static const void *kYSMenuViewKey = &kYSMenuViewKey;
+static const void *kYSMenuPillKey = &kYSMenuPillKey;
 static __weak UITableView *YSLastTimelineTableView = nil;
 static __weak UIViewController *YSLastTimelineVC = nil;
 
@@ -272,7 +273,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"暴暴助手", @"2.3.8", [YSSettingsViewController class]);
+        @"暴暴助手", @"2.3.9", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -472,21 +473,66 @@ static void YSWidenMenuOnce(UIView *candidate) {
 }
 
 static void (*YSOriginalOperateShow)(id, SEL, id, CGPoint);
+static void (*YSOriginalOperateHide)(id, SEL);
+static void (*YSOriginalOperateMove)(id, SEL);
+
+static void YSRemoveForwardPill(UIView *menu) {
+    UIButton *pill = objc_getAssociatedObject(menu, kYSMenuPillKey);
+    [pill removeFromSuperview];
+    objc_setAssociatedObject(menu, kYSMenuPillKey, nil,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+/// 独立 pill：不再加宽原生菜单（液态玻璃背景不跟随是跳动根源），
+/// 在原生菜单左侧放一个同风格独立按钮，底色自适应深浅模式。
 static void YSOperateShow(id self, SEL _cmd, id item, CGPoint point) {
-    if (YSOriginalOperateShow) YSOriginalOperateShow(self, _cmd, item, point);
-    if (!YSPreferences.enabled) return;
     UIView *menu = (UIView *)self;
-    // 候选可能是 menu 本身或其内层子视图
-    if ([menu viewWithTag:9912] &&
-        [menu viewWithTag:9912].superview == menu) {
-        YSWidenMenuOnce(menu);
+    YSRemoveForwardPill(menu);
+    if (YSOriginalOperateShow) YSOriginalOperateShow(self, _cmd, item, point);
+    if (!YSPreferences.enabled || menu.hidden || !menu.superview) return;
+    UIView *container = menu.superview;
+    CGRect mf = menu.frame;
+    CGFloat width = 64;
+    CGFloat height = MAX(34, MIN(44, CGRectGetHeight(mf)));
+    CGFloat x = CGRectGetMinX(mf) - width - 4;
+    CGFloat y = CGRectGetMidY(mf) - height / 2;
+    if (x < 4) {
+        x = MAX(4, CGRectGetMinX(mf));
+        y = CGRectGetMinY(mf) - height - 4;
+        if (y < 0) y = CGRectGetMaxY(mf) + 4;
     }
-    for (UIView *sub in menu.subviews) {
-        if ([sub viewWithTag:9912] &&
-            [sub viewWithTag:9912].superview == sub) {
-            YSWidenMenuOnce(sub);
-        }
-    }
+    UIButton *pill = [UIButton buttonWithType:UIButtonTypeCustom];
+    pill.tag = 9912;
+    pill.frame = CGRectMake(x, y, width, height);
+    pill.backgroundColor = [UIColor systemBackgroundColor];
+    pill.layer.cornerRadius = height / 2;
+    pill.layer.shadowColor = [UIColor blackColor].CGColor;
+    pill.layer.shadowOpacity = 0.15;
+    pill.layer.shadowRadius = 6;
+    pill.layer.shadowOffset = CGSizeMake(0, 2);
+    [pill setTitle:@"转发" forState:UIControlStateNormal];
+    [pill setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
+    pill.titleLabel.font = [UIFont systemFontOfSize:15];
+    [pill addTarget:pill action:@selector(ys_forwardFromOperateMenu:)
+     forControlEvents:UIControlEventTouchUpInside];
+    objc_setAssociatedObject(pill, kYSMenuViewKey, menu,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [container insertSubview:pill aboveSubview:menu];
+    objc_setAssociatedObject(menu, kYSMenuPillKey, pill,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    YSLog(@"menu pill shown frame=%@ menuFrame=%@ container=%@",
+          NSStringFromCGRect(pill.frame), NSStringFromCGRect(mf),
+          NSStringFromClass([container class]));
+}
+
+static void YSOperateHide(id self, SEL _cmd) {
+    YSRemoveForwardPill((UIView *)self);
+    if (YSOriginalOperateHide) YSOriginalOperateHide(self, _cmd);
+}
+
+static void YSOperateMove(id self, SEL _cmd) {
+    YSRemoveForwardPill((UIView *)self);
+    if (YSOriginalOperateMove) YSOriginalOperateMove(self, _cmd);
 }
 
 static void YSInstallOperateShowHook(void) {
@@ -501,135 +547,30 @@ static void YSInstallOperateShowHook(void) {
     BOOL added = class_addMethod(cls, sel, (IMP)YSOperateShow,
                                  method_getTypeEncoding(m));
     if (!added) method_setImplementation(m, (IMP)YSOperateShow);
+    Method hideM = class_getInstanceMethod(cls, NSSelectorFromString(@"hide"));
+    if (hideM) {
+        YSOriginalOperateHide = (void *)method_getImplementation(hideM);
+        if (!class_addMethod(cls, NSSelectorFromString(@"hide"),
+                             (IMP)YSOperateHide, method_getTypeEncoding(hideM))) {
+            method_setImplementation(hideM, (IMP)YSOperateHide);
+        }
+    }
+    Method moveM = class_getInstanceMethod(cls, @selector(didMoveToSuperview));
+    if (moveM) {
+        YSOriginalOperateMove = (void *)method_getImplementation(moveM);
+        if (!class_addMethod(cls, @selector(didMoveToSuperview),
+                             (IMP)YSOperateMove, method_getTypeEncoding(moveM))) {
+            method_setImplementation(moveM, (IMP)YSOperateMove);
+        }
+    }
     installed = YES;
     YSLog(@"operate show hook installed");
 }
 
 static void YSTryInjectOperateMenu(UIView *candidate) {
     if (!candidate || !YSPreferences.enabled) return;
-    if (objc_getAssociatedObject(candidate, kYSMenuInjectedKey)) {
-        YSWidenMenuOnce(candidate);
-        return;
-    }
-    CGFloat width = candidate.bounds.size.width;
-    CGFloat height = candidate.bounds.size.height;
-    if (height < 26 || height > 70 || width < 70 || width > 320) return;
-    if (!YSViewContainsText(candidate, @"赞", 0) ||
-        !YSViewContainsText(candidate, @"评论", 0) ||
-        YSViewContainsText(candidate, @"转发", 0)) return;
-    YSInstallOperateLayoutHook();
+    // 独立 pill 方案：只确保 show/hide hook 已装，不再改原生菜单 frame
     YSInstallOperateShowHook();
-    objc_setAssociatedObject(candidate, kYSMenuInjectedKey, @YES,
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSMutableString *chain = [NSMutableString string];
-    UIView *ancestor = candidate;
-    for (int i = 0; i < 5 && ancestor; i++) {
-        [chain appendFormat:@" [%@ %@ clips=%d]", NSStringFromClass([ancestor class]),
-         NSStringFromCGRect(ancestor.frame), ancestor.clipsToBounds];
-        ancestor = ancestor.superview;
-    }
-    YSLog(@"menu inject chain=%@", chain);
-    NSMutableString *tree = [NSMutableString string];
-    YSDumpMenuTree(candidate.superview ?: candidate, 0, tree);
-    YSLog(@"menu tree:\n%@", tree);
-
-    UITableViewCell *cell = nil;
-    for (UIView *view = candidate; view; view = view.superview) {
-        if ([view isKindOfClass:[UITableViewCell class]]) {
-            cell = (UITableViewCell *)view;
-            break;
-        }
-    }
-
-    for (UIView *sub in [candidate.subviews copy]) {
-        if (sub.tag == 9911 || sub.tag == 9912) [sub removeFromSuperview];
-    }
-    CGFloat addWidth = 64;
-    objc_setAssociatedObject(candidate, kYSMenuOrigWidthKey,
-                             @(candidate.frame.size.width),
-                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    // 菜单真身是父视图 WCOperateFloatView，内层加宽会被父视图裁掉，两层一起加宽
-    UIView *parent = candidate.superview;
-    BOOL widenParent = parent &&
-        fabs(parent.bounds.size.height - candidate.bounds.size.height) < 4 &&
-        parent.bounds.size.width > 70 && parent.bounds.size.width < 340;
-    if (widenParent) {
-        objc_setAssociatedObject(parent, kYSMenuOrigWidthKey,
-                                 @(parent.frame.size.width),
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        CGRect pf = parent.frame;
-        pf.origin.x -= addWidth;
-        pf.size.width += addWidth;
-        parent.frame = pf;
-    }
-    CGRect frame = candidate.frame;
-    frame.size.width += addWidth;
-    candidate.frame = frame;
-
-    UIView *line = [[UIView alloc] initWithFrame:
-        CGRectMake(candidate.bounds.size.width - addWidth, 8, 0.5,
-                   candidate.bounds.size.height - 16)];
-    line.tag = 9911;
-    line.backgroundColor = [UIColor.labelColor colorWithAlphaComponent:0.18];
-    line.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
-                            UIViewAutoresizingFlexibleHeight;
-    [candidate addSubview:line];
-
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
-    button.tag = 9912;
-    button.frame = CGRectMake(candidate.bounds.size.width - addWidth, 0,
-                              addWidth, candidate.bounds.size.height);
-    button.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin |
-                              UIViewAutoresizingFlexibleHeight;
-    [button setTitle:@"转发" forState:UIControlStateNormal];
-    [button setTitleColor:[UIColor labelColor] forState:UIControlStateNormal];
-    button.titleLabel.font = [UIFont systemFontOfSize:15];
-    [button addTarget:button action:@selector(ys_forwardFromOperateMenu:)
-     forControlEvents:UIControlEventTouchUpInside];
-    objc_setAssociatedObject(button, kYSMenuCellKey, cell, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    objc_setAssociatedObject(button, kYSMenuViewKey, candidate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [candidate addSubview:button];
-    YSSyncMenuBackgrounds(candidate);
-
-    // 微信菜单有展开动画，动画期间多次把「转发」钉回右端，避免和「评论」重叠
-    __weak UIView *weakCandidate = candidate;
-    __weak UIButton *weakButton = button;
-    __weak UIView *weakLine = line;
-    for (NSNumber *delay in @[]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                     (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-            UIView *menu = weakCandidate;
-            UIButton *btn = weakButton;
-            UIView *ln = weakLine;
-            if (!menu || !btn || btn.superview != menu) return;
-            CGFloat orig = [objc_getAssociatedObject(menu, kYSMenuOrigWidthKey)
-                            doubleValue];
-            CGFloat target = orig + addWidth;
-            if (orig > 0 && menu.bounds.size.width < target - 1) {
-                CGRect f = menu.frame;
-                f.size.width = target;
-                menu.frame = f;
-            }
-            UIView *parent = menu.superview;
-            CGFloat parentOrig = [objc_getAssociatedObject(parent,
-                                    kYSMenuOrigWidthKey) doubleValue];
-            if (parent && parentOrig > 0 &&
-                parent.bounds.size.width < parentOrig + addWidth - 1) {
-                CGRect pf = parent.frame;
-                pf.origin.x -= (parentOrig + addWidth - parent.bounds.size.width);
-                pf.size.width = parentOrig + addWidth;
-                parent.frame = pf;
-            }
-            if (menu.bounds.size.width < addWidth + 80) return;
-            btn.frame = CGRectMake(menu.bounds.size.width - addWidth, 0,
-                                   addWidth, menu.bounds.size.height);
-            if (ln && ln.superview == menu) {
-                ln.frame = CGRectMake(menu.bounds.size.width - addWidth, 8, 0.5,
-                                      menu.bounds.size.height - 16);
-            }
-        });
-    }
 }
 
 static void (*YSOriginalAddSubview)(id, SEL, UIView *);
@@ -698,11 +639,13 @@ static void YSForwardInit(void) {
 
     dispatch_async(dispatch_get_main_queue(), ^{
         YSInstallChatFeatures();
+        YSInstallOperateShowHook();
         for (NSNumber *delay in @[@1, @3, @8, @20]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
                 (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
                 dispatch_get_main_queue(), ^{
                     YSInstallChatFeatures();
+                    YSInstallOperateShowHook();
                     YSInstallCrashLogger();
                 });
         }

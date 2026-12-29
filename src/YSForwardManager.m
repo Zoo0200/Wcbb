@@ -1659,6 +1659,33 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         }
     }
     if (moment.dataItem) {
+        @try {
+            id contentObj = [moment.dataItem valueForKey:@"contentObj"];
+            NSInteger type = [[contentObj valueForKey:@"type"] integerValue];
+            YSLog(@"moment type=%ld", (long)type);
+            if (type != 1 && type != 2 && type != 15 && type > 0) {
+                Class fwdCls = NSClassFromString(@"WCForwardViewController");
+                SEL initSel = NSSelectorFromString(@"initWithDataItem:");
+                if ([fwdCls instancesRespondToSelector:initSel]) {
+                    id fwd = ((id (*)(id, SEL, id))objc_msgSend)(
+                        [fwdCls alloc], initSel, moment.dataItem);
+                    if ([fwd isKindOfClass:[UIViewController class]]) {
+                        UINavigationController *nav =
+                            [[UINavigationController alloc]
+                                initWithRootViewController:fwd];
+                        nav.modalPresentationStyle =
+                            UIModalPresentationFullScreen;
+                        [presenter presentViewController:nav
+                                                animated:YES
+                                              completion:nil];
+                        YSLog(@"forward VC presented type=%ld", (long)type);
+                        return;
+                    }
+                }
+            }
+        } @catch (NSException *e) {
+            YSLog(@"forward VC exception %@", e.reason);
+        }
         SEL imageSel = NSSelectorFromString(@"presentImageCommitViewController:wcDataItem:");
         SEL videoSel = NSSelectorFromString(
             @"presentVideoCommitViewController:backgroundView:wcDataItem:");

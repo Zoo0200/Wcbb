@@ -434,8 +434,16 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     @try { [draft setValue:videoPath forKey:@"mj_originVideoFilePath"]; }
                     @catch (__unused NSException *e) {}
                     }
-                    compose = ((id (*)(id, SEL, id))objc_msgSend)(
-                        [cls alloc], initSightSel, draft);
+                    SEL videoSel = NSSelectorFromString(@"initWithVideoPath:");
+                    if ([cls instancesRespondToSelector:videoSel]) {
+                        compose = ((id (*)(id, SEL, id))objc_msgSend)(
+                            [cls alloc], videoSel, videoPath);
+                        YSLog(@"compose initWithVideoPath ok=%d", compose != nil);
+                    }
+                    if (!compose) {
+                        compose = ((id (*)(id, SEL, id))objc_msgSend)(
+                            [cls alloc], initSightSel, draft);
+                    }
                     YSLog(@"compose initWithSightDraft ok=%d", compose != nil);
                     @try {
                         SEL validSel = NSSelectorFromString(@"isSightResourceValid");

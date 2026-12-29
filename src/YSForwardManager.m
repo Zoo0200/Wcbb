@@ -348,7 +348,6 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
         ? self.moment.locationName : nil;
     NSMutableArray<UIImage *> *images = [NSMutableArray array];
     NSString *videoPath = nil;
-    }
     for (NSString *path in files) {
         NSString *ext = path.pathExtension.lowercaseString;
         if ([@[@"mp4", @"mov", @"m4v"] containsObject:ext]) {

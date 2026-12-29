@@ -320,6 +320,7 @@ static void YSSetMemList(id self, SEL _cmd, id newValue) {
 #pragma mark - 长按菜单：复读 / 语音转发
 
 static const void *kYSWrapKey = &kYSWrapKey;
+static id YSLastWrap = nil;
 
 static BOOL YSIsWrap(id obj) {
     return obj && [NSStringFromClass([obj class]) containsString:@"MessageWrap"];
@@ -401,6 +402,12 @@ static id YSMakeMenuItem(id target, NSString *title, SEL action) {
             okAction = YES;
         } @catch (__unused NSException *e) {}
     }
+    UIImage *icon = [UIImage systemImageNamed:
+        [title isEqualToString:@"复读"] ? @"repeat" : @"arrowshape.turn.up.right"];
+    for (NSString *key in @[@"icon", @"image", @"iconImage", @"m_iconImage"]) {
+        @try { [item setValue:icon forKey:key]; break; }
+        @catch (__unused NSException *e) {}
+    }
     if (!okTarget || !okAction) {
         YSLog(@"menu item target/action set failed title=%@", title);
         return nil;
@@ -428,8 +435,10 @@ static UIViewController *YSViewControllerOfView(UIView *view) {
 
 - (void)ys_repeatMessage:(id)sender {
     @try {
-        id wrap = objc_getAssociatedObject(self, kYSWrapKey);
+        id wrap = objc_getAssociatedObject(self, kYSWrapKey) ?: YSLastWrap;
         NSString *text = YSSafeString(wrap, @"m_nsContent");
+        if (!text.length) text = YSSafeString(wrap, @"m_nsTitle");
+        if (!text.length) text = YSSafeString(wrap, @"content");
         if (!text.length) {
             YSShowToast(@"复读失败：没拿到文本");
             YSLog(@"repeat no text wrap=%@", wrap);
@@ -471,7 +480,7 @@ static UIViewController *YSViewControllerOfView(UIView *view) {
 
 - (void)ys_voiceForward:(id)sender {
     @try {
-        id wrap = objc_getAssociatedObject(self, kYSWrapKey);
+        id wrap = objc_getAssociatedObject(self, kYSWrapKey) ?: YSLastWrap;
         UIViewController *vc = [self isKindOfClass:[UIView class]]
             ? YSViewControllerOfView((UIView *)self) : nil;
         // 原生转发：先弹联系人选择，选完走 forwardNoConfirmForMsgList:toContacts:
@@ -515,6 +524,7 @@ static id YSMenuItems(id self, SEL _cmd, YSIdIMP original) {
         NSMutableArray *list = [items isKindOfClass:[NSArray class]]
             ? [items mutableCopy] : [NSMutableArray array];
         if (wrap) {
+            YSLastWrap = wrap;
             objc_setAssociatedObject(self, kYSWrapKey, wrap,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }

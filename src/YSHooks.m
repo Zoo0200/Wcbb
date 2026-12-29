@@ -214,7 +214,7 @@ static void YSInstallOnViewController(UIViewController *vc) {
             row.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
             row.autoresizingMask = UIViewAutoresizingFlexibleWidth;
             UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 0, width - 60, 56)];
-            title.text = @"朋友圈转发";
+            title.text = @"暴暴助手";
             title.font = [UIFont systemFontOfSize:17];
             title.textColor = [UIColor labelColor];
             title.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -272,7 +272,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"2.2.2", [YSSettingsViewController class]);
+        @"暴暴助手", @"2.2.3", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }

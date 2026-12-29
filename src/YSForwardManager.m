@@ -442,7 +442,15 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             id mmImage = ((id (*)(id, SEL, id))objc_msgSend)(
                                 [mmImageCls alloc],
                                 NSSelectorFromString(@"initWithImage:"), thumb);
-                            [mmImage setValue:videoPath forKey:@"videoPath"];
+                            for (NSString *selName in @[@"setVideoPath:",
+                                                        @"setLivePhotoVideoPath:"]) {
+                                SEL setSel = NSSelectorFromString(selName);
+                                if ([mmImage respondsToSelector:setSel]) {
+                                    ((void (*)(id, SEL, id))objc_msgSend)(
+                                        mmImage, setSel, videoPath);
+                                    YSLog(@"MMImage %@", selName);
+                                }
+                            }
                             SEL imgSel = NSSelectorFromString(
                                 @"initWithImages:contacts:");
                             if ([cls instancesRespondToSelector:imgSel]) {

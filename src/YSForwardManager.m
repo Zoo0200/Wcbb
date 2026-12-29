@@ -584,6 +584,11 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
 }
 
 - (void)publish {
+    if (self.moment.mediaCount > 0 &&
+        self.moment.imageURLs.count > self.moment.mediaCount) {
+        self.moment.imageURLs = [self.moment.imageURLs subarrayWithRange:
+            NSMakeRange(0, self.moment.mediaCount)];
+    }
     // 先下载媒体（带进度），下完直接进微信原生发表页，不存相册
     [_spinner startAnimating];
     self.navigationItem.rightBarButtonItem.enabled = NO;

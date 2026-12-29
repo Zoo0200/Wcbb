@@ -461,7 +461,10 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                                              forKey:@"thumbImg"];
                             } @catch (__unused NSException *e) {}
                         }
-                        YSLog(@"draft item paths set %@", firstItem);
+                        YSLog(@"draft item paths set %@ videoPath=%@ thumb=%@",
+                              firstItem,
+                              [firstItem valueForKey:@"videoPath"],
+                              [firstItem valueForKey:@"thumbImg"]);
                     } @catch (__unused NSException *e) {}
                     if (!factoryDraft) {
                     @try { [draft setValue:[NSDate date] forKey:@"date"]; }

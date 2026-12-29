@@ -407,6 +407,7 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     YSLog(@"draftPath=%@", draftPath);
                     YSLogClassInfo(NSClassFromString(@"SightDraftItem"),
                                    @"sightDraftItem");
+                    YSLogClassInfo(NSClassFromString(@"MMAsset"), @"mmAsset");
                     [draft setValue:draftPath forKey:@"draftItemVideoPath"];
                     @try { [draft setValue:[NSDate date] forKey:@"date"]; }
                     @catch (__unused NSException *e) {}

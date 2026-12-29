@@ -963,11 +963,13 @@ static id YSNewMessage(unsigned int type) {
 }
 
 static void YSPrepareWrap(id wrap, NSString *own, NSString *session) {
-    [wrap setValue:own forKey:@"m_nsFromUsr"];
-    [wrap setValue:session forKey:@"m_nsToUsr"];
-    [wrap setValue:@1 forKey:@"m_uiStatus"];
-    [wrap setValue:@((uint32_t)NSDate.date.timeIntervalSince1970)
-            forKey:@"m_uiCreateTime"];
+    @try { [wrap setValue:own forKey:@"m_nsFromUsr"]; } @catch (__unused NSException *e) {}
+    @try { [wrap setValue:session forKey:@"m_nsToUsr"]; } @catch (__unused NSException *e) {}
+    @try { [wrap setValue:@1 forKey:@"m_uiStatus"]; } @catch (__unused NSException *e) {}
+    @try {
+        [wrap setValue:@((uint32_t)NSDate.date.timeIntervalSince1970)
+                forKey:@"m_uiCreateTime"];
+    } @catch (__unused NSException *e) {}
 }
 
 // 兜底：CMessageMgr AddMsg:MsgWrap: 新建 type=1 wrap 发送
@@ -1182,6 +1184,7 @@ static BOOL YSSubmitVoice(NSDictionary *voice, NSString *own,
 @property (nonatomic) BOOL finished;
 @end
 
+static id YSActiveVoiceFlow = nil;
 @implementation YSVoiceFlow
 - (void)OnSelectSession:(id)contact
     SessionSelectController:(UIViewController *)picker {
@@ -1351,6 +1354,7 @@ static UIViewController *YSPresenterForSource(id source) {
             return;
         }
         YSVoiceFlow *flow = [[YSVoiceFlow alloc] init];
+        YSActiveVoiceFlow = flow;
         flow.voice = voice;
         flow.account = account;
         flow.presenter = presenter;
@@ -1397,6 +1401,14 @@ static BOOL YSHasMenuItem(NSArray *items, SEL action) {
     return NO;
 }
 
+static BOOL YSHasTitle(id items, NSString *needle) {
+    if (![items isKindOfClass:[NSArray class]]) return NO;
+    for (id it in (NSArray *)items) {
+        NSString *t = YSSafeString(it, @"title") ?: @"";
+        if ([t containsString:needle]) return YES;
+    }
+    return NO;
+}
 static id YSMenuItems(id self, SEL _cmd, YSIdIMP original) {
     id incoming = original ? original(self, _cmd) : nil;
     @try {
@@ -1431,14 +1443,14 @@ static id YSMenuItems(id self, SEL _cmd, YSIdIMP original) {
         BOOL isVoiceCell = [NSStringFromClass([self class])
             containsString:@"VoiceMessageCellView"];
         if (YSPreferences.repeatMenu && (type == 1 || isTextCell) &&
-            !YSHasMenuItem(incoming, @selector(ys_repeatMessage:))) {
+            !YSHasMenuItem(incoming, @selector(ys_repeatMessage:)) && !YSHasTitle(incoming, @"复读")) {
             id item = YSMakeMenuItem(self, @"复读 +1",
                                      @selector(ys_repeatMessage:),
                                      21067, @"repeat");
             if (item) [list addObject:item];
         }
         if (YSPreferences.voiceForward && (type == 34 || isVoiceCell) &&
-            !YSHasMenuItem(incoming, @selector(ys_voiceForward:))) {
+            !YSHasMenuItem(incoming, @selector(ys_voiceForward:)) && !YSHasTitle(incoming, @"转发语音")) {
             id item = YSMakeMenuItem(self, @"转发语音",
                                      @selector(ys_voiceForward:),
                                      21068, @"arrowshape.turn.up.right");
@@ -1472,7 +1484,13 @@ static void YSShowMenu(id self, SEL _cmd, id items) {
         if ((YSPreferences.repeatMenu || YSPreferences.voiceForward) &&
             [items isKindOfClass:[NSArray class]]) {
             // 复用菜单注入逻辑：把 incoming 当作原数组
-            merged = YSMenuItems(self, _cmd, NULL);
+            BOOL hasOurs = NO;
+            for (id it in (NSArray *)items) {
+                NSString *t = YSSafeString(it, @"title") ?: @"";
+                if ([t containsString:@"复读"] || [t containsString:@"转发语音"])
+                    hasOurs = YES;
+            }
+            merged = hasOurs ? items : YSMenuItems(self, _cmd, NULL);
             // YSMenuItems 无原数组时只含我们的项，需与 incoming 合并去重
             NSMutableArray *all = [items mutableCopy];
             for (id item in (NSArray *)merged)

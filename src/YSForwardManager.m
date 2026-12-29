@@ -458,6 +458,12 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                                     [cls alloc], imgSel, @[mmImage], nil);
                                 YSLog(@"compose MMImage video ok=%d",
                                       compose != nil);
+                                if (compose && draft) {
+                                    @try {
+                                        [compose setValue:draft
+                                                   forKey:@"sightDraft"];
+                                    } @catch (__unused NSException *e) {}
+                                }
                             }
                         }
                     } @catch (NSException *e) {

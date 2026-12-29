@@ -650,6 +650,15 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                 }
             }
         }
+        if (!compose && !videoPath && images.count == 0) {
+            SEL textSel = NSSelectorFromString(@"initWithTextType");
+            if ([cls instancesRespondToSelector:textSel]) {
+                @try {
+                    compose = ((id (*)(id, SEL))objc_msgSend)([cls alloc], textSel);
+                    YSLog(@"compose initWithTextType ok=%d", compose != nil);
+                } @catch (__unused NSException *e) {}
+            }
+        }
         if (!compose) {
             @try { compose = [[cls alloc] init]; } @catch (__unused NSException *e) {}
         }

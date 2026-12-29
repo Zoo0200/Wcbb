@@ -358,8 +358,24 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
             if (draftClass && [cls instancesRespondToSelector:initSightSel]) {
                 @try {
                     id draft = [[draftClass alloc] init];
-                    [draft setValue:(self.moment.sightPath ?: videoPath)
-                             forKey:@"draftItemVideoPath"];
+                    NSString *draftPath = self.moment.sightPath ?: videoPath;
+                    if (self.moment.sightPath) {
+                        NSString *copied = [NSTemporaryDirectory()
+                            stringByAppendingPathComponent:
+                                [NSString stringWithFormat:@"%@.mp4",
+                                    NSUUID.UUID.UUIDString]];
+                        if ([[NSFileManager defaultManager]
+                                copyItemAtPath:self.moment.sightPath
+                                        toPath:copied error:nil]) {
+                            draftPath = copied;
+                        }
+                    }
+                    YSLog(@"draftPath=%@", draftPath);
+                    [draft setValue:draftPath forKey:@"draftItemVideoPath"];
+                    @try { [draft setValue:[NSDate date] forKey:@"date"]; }
+                    @catch (__unused NSException *e) {}
+                    @try { [draft setValue:[NSMutableArray array] forKey:@"itemAry"]; }
+                    @catch (__unused NSException *e) {}
                     @try { [draft setValue:videoPath forKey:@"mj_originVideoFilePath"]; }
                     @catch (__unused NSException *e) {}
                     compose = ((id (*)(id, SEL, id))objc_msgSend)(

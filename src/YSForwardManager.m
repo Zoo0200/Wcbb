@@ -456,11 +456,6 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                         }
                     }
                     YSLog(@"draftPath=%@", draftPath);
-                    YSLogClassInfo(NSClassFromString(@"SightDraftItem"),
-                                   @"sightDraftItem");
-                    YSLogClassInfo(NSClassFromString(@"MMAsset"), @"mmAsset");
-                    YSLogClassInfo(NSClassFromString(@"SightDraft"), @"sightDraftCls");
-                    YSLogClassInfo(NSClassFromString(@"WCSightVideoCompositeTask"), @"compositeTask");
                     [draft setValue:draftPath.lastPathComponent forKey:@"draftItemVideoPath"];
                     @try {
                         id firstItem = [[draft valueForKey:@"itemAry"] firstObject];
@@ -721,9 +716,6 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
             @catch (__unused NSException *e) {}
         }
         // postingDataItem(WCDataItem) 多半装媒体，poiInfo(WCLocationInfo) 装定位
-        YSLogClassInfo(NSClassFromString(@"WCDataItem"), @"dataItem");
-        YSLogClassInfo(NSClassFromString(@"WCLocationInfo"), @"poi");
-        YSLogClassInfo(cls, @"compose");
         @try {
             id dataItem = self.moment.dataItem
                 ?: [compose valueForKey:@"postingDataItem"];
@@ -812,7 +804,6 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                         }
                     }
                     if (videoPath) {
-                        YSLogClassInfo(NSClassFromString(@"SightDraft"), @"sightDraft");
                     }
                     for (NSString *selName in @[@"overwriteImagesWithLocalPaths:",
                                                 @"fillImagesInNonPhotoPageWithLocalPaths:"]) {
@@ -1620,7 +1611,6 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                   contentObj ? NSStringFromClass([contentObj class]) : @"(nil)",
                   [moment.dataItem valueForKey:@"locationInfo"]);
             if (contentObj) {
-                YSLogClassInfo([contentObj class], @"contentObj");
             }
             SEL wrapsSel = NSSelectorFromString(@"getMediaWraps");
             if ([moment.dataItem respondsToSelector:wrapsSel]) {
@@ -1632,12 +1622,10 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
                 id firstWrap = [wraps isKindOfClass:[NSArray class]]
                     ? ((NSArray *)wraps).firstObject : nil;
                 if (firstWrap) {
-                    YSLogClassInfo([firstWrap class], @"mediaWrap");
                     @try {
                         id mediaItem = [firstWrap valueForKey:@"mediaItem"];
                         moment.mediaItem = mediaItem;
                         if (mediaItem) {
-                            YSLogClassInfo([mediaItem class], @"mediaItem");
                             SEL pathSel = NSSelectorFromString(@"pathForSightData");
                             if ([mediaItem respondsToSelector:pathSel]) {
                                 id sightPath = ((id (*)(id, SEL))objc_msgSend)(
@@ -1694,7 +1682,6 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
         @catch (__unused NSException *e) {}
         if (!facade) {
             Class facadeClass = NSClassFromString(@"WCFacade");
-            YSLogClassInfo(facadeClass, @"facadeClass");
             for (NSString *selName in @[@"sharedInstance", @"sharedFacade",
                                         @"defaultFacade", @"instance"]) {
                 SEL sel = NSSelectorFromString(selName);

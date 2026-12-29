@@ -531,6 +531,10 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             ((void (*)(id, SEL, id))objc_msgSend)(task, setupSel, draft);
                             YSLog(@"composite setupSightDraft called");
                         }
+                        [task setValue:videoPath forKey:@"sightDraftVideoPath"];
+                        [task setValue:draft forKey:@"completedSightDraft"];
+                        @try { [task setValue:@YES forKey:@"isTaskCompleted"]; }
+                        @catch (__unused NSException *e) {}
                         [draft setValue:task forKey:@"cachedSightCompositeTask"];
                     } @catch (NSException *e) {
                         YSLog(@"composite exception %@", e.reason);

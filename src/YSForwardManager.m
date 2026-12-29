@@ -418,6 +418,19 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     } @catch (__unused NSException *e) {}
                     if (!draft) draft = [[draftClass alloc] init];
                     NSString *draftPath = videoPath ?: self.moment.sightPath;
+                    if (draftPath) {
+                        NSString *docs = NSSearchPathForDirectoriesInDomains(
+                            NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+                        NSString *stable = [docs stringByAppendingPathComponent:
+                            [NSString stringWithFormat:@"ys_video_%@.mp4",
+                                NSUUID.UUID.UUIDString]];
+                        if ([NSFileManager.defaultManager copyItemAtPath:draftPath
+                                                                  toPath:stable
+                                                                   error:nil]) {
+                            draftPath = stable;
+                            videoPath = stable;
+                        }
+                    }
                     YSLog(@"draftPath=%@", draftPath);
                     YSLogClassInfo(NSClassFromString(@"SightDraftItem"),
                                    @"sightDraftItem");

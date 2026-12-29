@@ -205,10 +205,6 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
         _progressLabel.text = @"0%";
         _progressLabel.translatesAutoresizingMaskIntoConstraints = NO;
         [hud addSubview:_progressLabel];
-        _spinner = [[UIActivityIndicatorView alloc]
-            initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-        _spinner.hidesWhenStopped = YES;
-        [hud addSubview:_spinner];
         [NSLayoutConstraint activateConstraints:@[
             [hud.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
             [hud.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
@@ -402,7 +398,7 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             item = ((id (*)(id, SEL, id, id, NSInteger))objc_msgSend)(
                                 itemClass, makeSel,
                                 self.moment.fallbackImages.firstObject,
-                                draftPath, 0);
+                                draftPath, 1);
                         }
                         if (!item) {
                             item = [[itemClass alloc] init];

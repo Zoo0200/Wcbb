@@ -164,6 +164,7 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
     UILabel *_progressLabel;
     UISwitch *_locationSwitch;
     UIActivityIndicatorView *_spinner;
+    UIProgressView *_progressBar;
     NSURLSession *_session;
     NSArray<NSURL *> *_downloadURLs;
     NSMutableArray<NSString *> *_downloadedFiles;
@@ -177,34 +178,50 @@ static void YSFillComposeView(UIView *view, NSString *text, NSString *locationNa
     [super viewDidLoad];
     self.title = @"转发朋友圈";
     if (self.directMode) {
-        self.view.backgroundColor = [UIColor colorWithWhite:0 alpha:0.25];
+        self.view.backgroundColor = [UIColor clearColor];
         UIView *hud = [[UIView alloc] init];
-        hud.backgroundColor = [UIColor colorWithWhite:0.1 alpha:0.85];
-        hud.layer.cornerRadius = 14;
+        hud.backgroundColor = [UIColor whiteColor];
+        hud.layer.cornerRadius = 22;
+        hud.layer.shadowColor = [UIColor blackColor].CGColor;
+        hud.layer.shadowOpacity = 0.15;
+        hud.layer.shadowRadius = 12;
+        hud.layer.shadowOffset = CGSizeMake(0, 4);
         hud.translatesAutoresizingMaskIntoConstraints = NO;
         [self.view addSubview:hud];
-        _spinner = [[UIActivityIndicatorView alloc]
-            initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
-        _spinner.color = [UIColor whiteColor];
-        _spinner.translatesAutoresizingMaskIntoConstraints = NO;
-        [_spinner startAnimating];
-        [hud addSubview:_spinner];
+        UIImageView *bell = [[UIImageView alloc] initWithImage:
+            [UIImage systemImageNamed:@"bell.fill"]];
+        bell.tintColor = [UIColor blackColor];
+        bell.translatesAutoresizingMaskIntoConstraints = NO;
+        [hud addSubview:bell];
+        _progressBar = [[UIProgressView alloc]
+            initWithProgressViewStyle:UIProgressViewStyleDefault];
+        _progressBar.progressTintColor = [UIColor systemGreenColor];
+        _progressBar.trackTintColor = [UIColor colorWithWhite:0.9 alpha:1];
+        _progressBar.translatesAutoresizingMaskIntoConstraints = NO;
+        [hud addSubview:_progressBar];
         _progressLabel = [[UILabel alloc] init];
         _progressLabel.font = [UIFont systemFontOfSize:15];
-        _progressLabel.textColor = [UIColor whiteColor];
-        _progressLabel.textAlignment = NSTextAlignmentCenter;
+        _progressLabel.textColor = [UIColor blackColor];
+        _progressLabel.text = @"0%";
         _progressLabel.translatesAutoresizingMaskIntoConstraints = NO;
         [hud addSubview:_progressLabel];
+        _spinner = [[UIActivityIndicatorView alloc]
+            initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+        _spinner.hidesWhenStopped = YES;
+        [hud addSubview:_spinner];
         [NSLayoutConstraint activateConstraints:@[
+            [hud.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:8],
             [hud.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
-            [hud.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
-            [hud.widthAnchor constraintEqualToConstant:170],
-            [hud.heightAnchor constraintEqualToConstant:130],
-            [_spinner.centerXAnchor constraintEqualToAnchor:hud.centerXAnchor],
-            [_spinner.topAnchor constraintEqualToAnchor:hud.topAnchor constant:28],
-            [_progressLabel.leadingAnchor constraintEqualToAnchor:hud.leadingAnchor constant:8],
-            [_progressLabel.trailingAnchor constraintEqualToAnchor:hud.trailingAnchor constant:-8],
-            [_progressLabel.topAnchor constraintEqualToAnchor:_spinner.bottomAnchor constant:14],
+            [hud.widthAnchor constraintEqualToConstant:280],
+            [hud.heightAnchor constraintEqualToConstant:44],
+            [bell.leadingAnchor constraintEqualToAnchor:hud.leadingAnchor constant:16],
+            [bell.centerYAnchor constraintEqualToAnchor:hud.centerYAnchor],
+            [_progressBar.leadingAnchor constraintEqualToAnchor:bell.trailingAnchor constant:12],
+            [_progressBar.centerYAnchor constraintEqualToAnchor:hud.centerYAnchor],
+            [_progressLabel.leadingAnchor constraintEqualToAnchor:_progressBar.trailingAnchor constant:12],
+            [_progressLabel.trailingAnchor constraintEqualToAnchor:hud.trailingAnchor constant:-16],
+            [_progressLabel.centerYAnchor constraintEqualToAnchor:hud.centerYAnchor],
+            [_progressLabel.widthAnchor constraintEqualToConstant:48],
         ]];
         return;
     }
@@ -402,6 +419,20 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     compose = ((id (*)(id, SEL, id))objc_msgSend)(
                         [cls alloc], initSightSel, draft);
                     YSLog(@"compose initWithSightDraft ok=%d", compose != nil);
+                    @try {
+                        SEL validSel = NSSelectorFromString(@"isSightResourceValid");
+                        if ([draft respondsToSelector:validSel]) {
+                            BOOL valid = ((BOOL (*)(id, SEL))objc_msgSend)(draft, validSel);
+                            YSLog(@"sightResourceValid=%d", valid);
+                        }
+                        SEL processSel = NSSelectorFromString(@"processSightDraft:");
+                        if ([compose respondsToSelector:processSel]) {
+                            ((void (*)(id, SEL, id))objc_msgSend)(compose, processSel, draft);
+                            YSLog(@"processSightDraft called");
+                        }
+                    } @catch (NSException *e) {
+                        YSLog(@"sight process exception %@", e.reason);
+                    }
                 } @catch (NSException *e) {
                     YSLog(@"initWithSightDraft exception %@", e.reason);
                     compose = nil;
@@ -648,8 +679,8 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
     if (fraction > 1) fraction = 1;
     dispatch_async(dispatch_get_main_queue(), ^{
         self->_progressLabel.hidden = NO;
-        self->_progressLabel.text = [NSString stringWithFormat:@"正在缓存%@ %d%%",
-                                     self.moment.videoURL ? @"视频" : @"图片",
+        self->_progressBar.progress = fraction;
+        self->_progressLabel.text = [NSString stringWithFormat:@"%d%%",
                                      (int)lround(fraction * 100)];
     });
 }

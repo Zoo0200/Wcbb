@@ -538,7 +538,8 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
         YSLogClassInfo(NSClassFromString(@"WCLocationInfo"), @"poi");
         YSLogClassInfo(cls, @"compose");
         @try {
-            id dataItem = [compose valueForKey:@"postingDataItem"];
+            id dataItem = self.moment.dataItem
+                ?: [compose valueForKey:@"postingDataItem"];
             if (!dataItem) {
                 Class itemClass = NSClassFromString(@"WCDataItem");
                 if (itemClass) {

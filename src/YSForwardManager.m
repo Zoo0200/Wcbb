@@ -348,6 +348,19 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
         ? self.moment.locationName : nil;
     NSMutableArray<UIImage *> *images = [NSMutableArray array];
     NSString *videoPath = nil;
+    if (self.moment.sightPath.length > 0 &&
+        [NSFileManager.defaultManager fileExistsAtPath:self.moment.sightPath]) {
+        NSString *copyPath = [NSTemporaryDirectory()
+            stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"ys_copy_%@.mp4",
+                    NSUUID.UUID.UUIDString]];
+        if ([NSFileManager.defaultManager copyItemAtPath:self.moment.sightPath
+                                                  toPath:copyPath
+                                                   error:nil]) {
+            videoPath = copyPath;
+            YSLog(@"videoPath native copy %@", copyPath);
+        }
+    }
     for (NSString *path in files) {
         NSString *ext = path.pathExtension.lowercaseString;
         if ([@[@"mp4", @"mov", @"m4v"] containsObject:ext]) {

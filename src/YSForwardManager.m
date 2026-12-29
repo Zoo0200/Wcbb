@@ -384,12 +384,14 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                             draftClass, pathFactory, videoPath);
                         YSLog(@"draftWithVideoPath draft=%@", draft);
                     }
+                    BOOL factoryDraft = draft != nil;
                     if (!draft) draft = [[draftClass alloc] init];
                     NSString *draftPath = videoPath ?: self.moment.sightPath;
                     YSLog(@"draftPath=%@", draftPath);
                     YSLogClassInfo(NSClassFromString(@"SightDraftItem"),
                                    @"sightDraftItem");
                     YSLogClassInfo(NSClassFromString(@"MMAsset"), @"mmAsset");
+                    if (!factoryDraft) {
                     [draft setValue:draftPath forKey:@"draftItemVideoPath"];
                     @try { [draft setValue:[NSDate date] forKey:@"date"]; }
                     @catch (__unused NSException *e) {}
@@ -431,6 +433,7 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     }
                     @try { [draft setValue:videoPath forKey:@"mj_originVideoFilePath"]; }
                     @catch (__unused NSException *e) {}
+                    }
                     compose = ((id (*)(id, SEL, id))objc_msgSend)(
                         [cls alloc], initSightSel, draft);
                     YSLog(@"compose initWithSightDraft ok=%d", compose != nil);

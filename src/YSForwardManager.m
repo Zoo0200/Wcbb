@@ -520,7 +520,6 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                                 @selector(compare:)]) {
             [diag appendFormat:@" %@:%@", prop, types[prop]];
         }
-        [UIPasteboard generalPasteboard].string = diag;
         YSLog(@"%@", diag);
         UINavigationController *nav =
             [[UINavigationController alloc] initWithRootViewController:compose];
@@ -576,7 +575,6 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
     // 先下载媒体（带进度），下完直接进微信原生发表页，不存相册
     [_spinner startAnimating];
     self.navigationItem.rightBarButtonItem.enabled = NO;
-    [UIPasteboard generalPasteboard].string = [self finalText];
 
     NSMutableArray<NSURL *> *urls = [NSMutableArray array];
     NSMutableArray *rawURLs = [NSMutableArray arrayWithArray:self.moment.imageURLs ?: @[]];

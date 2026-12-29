@@ -272,7 +272,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"暴暴助手", @"2.3.5", [YSSettingsViewController class]);
+        @"暴暴助手", @"2.3.6", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -289,6 +289,59 @@ static BOOL YSViewContainsText(UIView *view, NSString *text, NSUInteger depth) {
         if (YSViewContainsText(subview, text, depth + 1)) return YES;
     }
     return NO;
+}
+
+
+/// 液态玻璃下 pill 背景是父视图里的毛玻璃/玻璃子视图（与含赞/评论的内层并列），
+/// 只加宽内层+父视图时背景不跟随，转发就落在 pill 外、底色跳动。
+/// 把所有「满高、近满宽、不含文字」的背景子视图同步到容器宽度。
+static BOOL YSIsMenuBackgroundView(UIView *view, UIView *container) {
+    if (!view || view.tag == 9911 || view.tag == 9912) return NO;
+    if ([view isKindOfClass:[UILabel class]] ||
+        [view isKindOfClass:[UIButton class]] ||
+        [view isKindOfClass:[UIImageView class]]) return NO;
+    if (YSViewContainsText(view, @"赞", 0) ||
+        YSViewContainsText(view, @"评论", 0)) return NO;
+    CGFloat h = view.bounds.size.height;
+    CGFloat w = view.bounds.size.width;
+    if (h < container.bounds.size.height - 6) return NO;
+    if (w < container.bounds.size.width - 80) return NO;
+    NSString *name = NSStringFromClass([view class]);
+    if ([name containsString:@"VisualEffect"] ||
+        [name containsString:@"Glass"] ||
+        [name containsString:@"Blur"] ||
+        [name containsString:@"Background"] ||
+        [name containsString:@"Backdrop"] ||
+        view.backgroundColor != nil ||
+        view.layer.cornerRadius > 4) return YES;
+    return NO;
+}
+
+static void YSSyncMenuBackgrounds(UIView *candidate) {
+    if (!candidate) return;
+    for (UIView *container in @[candidate, candidate.superview ?: candidate]) {
+        for (UIView *sub in container.subviews) {
+            if (sub == candidate) continue;
+            if (!YSIsMenuBackgroundView(sub, container)) continue;
+            CGRect f = sub.frame;
+            if (fabs(f.size.width - container.bounds.size.width) > 0.5 ||
+                fabs(f.origin.x) > 0.5) {
+                f.origin.x = 0;
+                f.size.width = container.bounds.size.width;
+                sub.frame = f;
+            }
+            sub.autoresizingMask |= UIViewAutoresizingFlexibleWidth;
+        }
+    }
+}
+
+static void YSDumpMenuTree(UIView *root, NSUInteger depth, NSMutableString *out) {
+    if (!root || depth > 3) return;
+    for (NSUInteger i = 0; i < depth; i++) [out appendString:@"  "];
+    [out appendFormat:@"%@ %@ bg=%d corner=%.0f\n",
+        NSStringFromClass([root class]), NSStringFromCGRect(root.frame),
+        root.backgroundColor != nil, root.layer.cornerRadius];
+    for (UIView *sub in root.subviews) YSDumpMenuTree(sub, depth + 1, out);
 }
 
 /// 朋友圈点「··」弹出的菜单里有「赞 / 评论」，把「转发」加到它右边
@@ -357,6 +410,7 @@ static void YSFixMenuLayoutNow(UIView *candidate) {
                                candidate.bounds.size.height - 16);
         if (!CGRectEqualToRect(line.frame, lf)) line.frame = lf;
     }
+    YSSyncMenuBackgrounds(candidate);
     YSMenuFixing = NO;
 }
 
@@ -412,6 +466,7 @@ static void YSWidenMenuOnce(UIView *candidate) {
         f.size.width = orig + addWidth;
         candidate.frame = f;
     }
+    YSSyncMenuBackgrounds(candidate);
     [CATransaction commit];
     YSFixMenuLayoutNow(candidate);
 }
@@ -474,6 +529,9 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
         ancestor = ancestor.superview;
     }
     YSLog(@"menu inject chain=%@", chain);
+    NSMutableString *tree = [NSMutableString string];
+    YSDumpMenuTree(candidate.superview ?: candidate, 0, tree);
+    YSLog(@"menu tree:\n%@", tree);
 
     UITableViewCell *cell = nil;
     for (UIView *view = candidate; view; view = view.superview) {
@@ -531,6 +589,7 @@ static void YSTryInjectOperateMenu(UIView *candidate) {
     objc_setAssociatedObject(button, kYSMenuCellKey, cell, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(button, kYSMenuViewKey, candidate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [candidate addSubview:button];
+    YSSyncMenuBackgrounds(candidate);
 
     // 微信菜单有展开动画，动画期间多次把「转发」钉回右端，避免和「评论」重叠
     __weak UIView *weakCandidate = candidate;

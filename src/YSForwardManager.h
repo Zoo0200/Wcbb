@@ -11,6 +11,7 @@
 @property (nonatomic, strong) id nativePresenter;
 @property (nonatomic, strong) id locationInfo;
 @property (nonatomic, copy) NSString *sightPath;
+@property (nonatomic, assign) NSUInteger mediaCount;
 @end
 
 @interface YSForwardManager : NSObject

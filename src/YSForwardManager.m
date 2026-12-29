@@ -376,8 +376,20 @@ static void YSLogClassInfo(Class cls, NSString *tag) {
                     [draft setValue:draftPath forKey:@"draftItemVideoPath"];
                     @try { [draft setValue:[NSDate date] forKey:@"date"]; }
                     @catch (__unused NSException *e) {}
-                    @try { [draft setValue:[NSMutableArray array] forKey:@"itemAry"]; }
-                    @catch (__unused NSException *e) {}
+                    @try {
+                        Class itemClass = NSClassFromString(@"SightDraftItem");
+                        id item = [[itemClass alloc] init];
+                        [item setValue:draftPath forKey:@"videoPath"];
+                        [item setValue:draftPath forKey:@"moviePath"];
+                        if (self.moment.fallbackImages.firstObject) {
+                            [item setValue:self.moment.fallbackImages.firstObject
+                                    forKey:@"thumbImg"];
+                        }
+                        [draft setValue:[NSMutableArray arrayWithObject:item]
+                                 forKey:@"itemAry"];
+                    } @catch (NSException *e) {
+                        YSLog(@"sightDraftItem exception %@", e.reason);
+                    }
                     @try { [draft setValue:videoPath forKey:@"mj_originVideoFilePath"]; }
                     @catch (__unused NSException *e) {}
                     compose = ((id (*)(id, SEL, id))objc_msgSend)(
@@ -730,9 +742,15 @@ didCompleteWithError:(NSError *)error {
 
 - (void)finishWithFiles:(NSArray<NSString *> *)files {
     [_spinner stopAnimating];
-    if (self.moment.fallbackImages.count > files.count) {
+    NSArray<UIImage *> *fallback = self.moment.fallbackImages;
+    if (self.moment.mediaCount > 0 &&
+        fallback.count > self.moment.mediaCount) {
+        fallback = [fallback subarrayWithRange:
+            NSMakeRange(0, self.moment.mediaCount)];
+    }
+    if (fallback.count > files.count) {
         NSMutableArray<NSString *> *fallbackFiles = [NSMutableArray array];
-        for (UIImage *image in self.moment.fallbackImages) {
+        for (UIImage *image in fallback) {
             NSData *data = UIImageJPEGRepresentation(image, 0.95);
             if (!data) continue;
             NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
@@ -1342,6 +1360,9 @@ static YSMoment *YSDeepScanMoment(UITableViewCell *cell) {
             if ([moment.dataItem respondsToSelector:wrapsSel]) {
                 id wraps = ((id (*)(id, SEL))objc_msgSend)(moment.dataItem, wrapsSel);
                 YSLog(@"mediaWraps=%@", wraps);
+                if ([wraps isKindOfClass:[NSArray class]]) {
+                    moment.mediaCount = ((NSArray *)wraps).count;
+                }
                 id firstWrap = [wraps isKindOfClass:[NSArray class]]
                     ? ((NSArray *)wraps).firstObject : nil;
                 if (firstWrap) {

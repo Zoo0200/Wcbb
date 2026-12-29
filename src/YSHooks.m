@@ -272,7 +272,7 @@ static void YSRegisterToWCPluginsIfAvailable(void) {
     id mgr = ((id (*)(id, SEL))objc_msgSend)(mgrClass, sharedSel);
     if (!mgr || ![mgr respondsToSelector:registerSel]) return;
     ((void (*)(id, SEL, id, id, id))objc_msgSend)(mgr, registerSel,
-        @"朋友圈转发", @"2.2.0", [YSSettingsViewController class]);
+        @"朋友圈转发", @"2.2.1", [YSSettingsViewController class]);
     YSRegisteredToWCPlugins = YES;
     YSLog(@"registered to WCPluginsMgr");
 }
@@ -612,6 +612,11 @@ static void YSForwardInit(void) {
 
     dispatch_async(dispatch_get_main_queue(), ^{
         YSInstallChatFeatures();
+        for (NSNumber *delay in @[@1, @3, @8, @20]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                dispatch_get_main_queue(), ^{ YSInstallChatFeatures(); });
+        }
         Class sightCls = NSClassFromString(@"SightDraft");
         Method validM = sightCls
             ? class_getInstanceMethod(sightCls,

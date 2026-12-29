@@ -27,10 +27,8 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.edgesForExtendedLayout = UIRectEdgeNone;
     self.tableView.contentInsetAdjustmentBehavior =
-        UIScrollViewContentInsetAdjustmentNever;
-    self.tableView.contentInset = UIEdgeInsetsMake(110, 0, 0, 0);
+        UIScrollViewContentInsetAdjustmentAlways;
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"清空"
                                          style:UIBarButtonItemStylePlain
@@ -120,11 +118,8 @@
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"暴暴助手";
-    self.edgesForExtendedLayout = UIRectEdgeNone;
-    self.extendedLayoutIncludesOpaqueBars = NO;
     self.tableView.contentInsetAdjustmentBehavior =
-        UIScrollViewContentInsetAdjustmentNever;
-    self.tableView.contentInset = UIEdgeInsetsMake(110, 0, 0, 0);
+        UIScrollViewContentInsetAdjustmentAlways;
     self.tableView.tableHeaderView = [self headerCard];
     self.tableView.rowHeight = 56;
 }

@@ -184,6 +184,7 @@ static YSVoidIMP YSOrigRevokeLegacy = NULL;
 static YSVoidIMP YSOrigSetMemList = NULL;
 static YSIdIMP YSOrigMenuItemsBase = NULL;
 static YSIdIMP YSOrigMenuItemsText = NULL;
+static YSIdIMP YSOrigMenuItemsVoice = NULL;
 
 static BOOL YSHook(Class cls, NSString *selName, IMP replacement, IMP *original) {
     if (!cls) {
@@ -204,6 +205,7 @@ static BOOL YSHook(Class cls, NSString *selName, IMP replacement, IMP *original)
 
 #pragma mark - 新消息（缓存 + 红包记录）
 
+static NSString *YSRevokeSummary(id arg);
 static void YSAddMsg(id self, SEL _cmd, id arg1, id arg2) {
     @try {
         // AsyncOnAddMsg:MsgWrap: 第二参是 CMessageWrap（也兼容第一参）
@@ -212,6 +214,17 @@ static void YSAddMsg(id self, SEL _cmd, id arg1, id arg2) {
         if (wrap) {
             YSCacheWrap(wrap);
             YSCheckPayment(wrap);
+            NSString *content = YSSafeString(wrap, @"m_nsContent") ?: @"";
+            if ([content containsString:@"revokemsg"]) {
+                YSLog(@"revoke sysmsg via addMsg antiRevoke=%d content=%@",
+                      YSPreferences.antiRevoke, YSTruncate(content, 120));
+                if (YSPreferences.antiRevoke) {
+                    YSAddRecord(@"revoke", @"拦截一次撤回",
+                                YSRevokeSummary(content));
+                    YSShowToast(@"已拦截一次撤回");
+                    return;
+                }
+            }
         }
     } @catch (__unused NSException *e) {}
     if (YSOrigAddMsg) YSOrigAddMsg(self, _cmd, arg1, arg2);
@@ -463,18 +476,24 @@ static id YSMenuItems(id self, SEL _cmd, YSIdIMP original) {
             objc_setAssociatedObject(self, kYSWrapKey, wrap,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (YSPreferences.repeatMenu && type == 1) {
+        BOOL isTextCell = [NSStringFromClass([self class])
+            containsString:@"TextMessageCellView"];
+        BOOL isVoiceCell = [NSStringFromClass([self class])
+            containsString:@"VoiceMessageCellView"];
+        if (YSPreferences.repeatMenu && (type == 1 || isTextCell)) {
             id item = YSMakeMenuItem(self, @"复读",
                                      @selector(ys_repeatMessage:));
             if (item) [list addObject:item];
         }
-        if (YSPreferences.voiceForward && type == 34) {
+        if (YSPreferences.voiceForward && (type == 34 || isVoiceCell)) {
             id item = YSMakeMenuItem(self, @"转发",
                                      @selector(ys_voiceForward:));
             if (item) [list addObject:item];
         }
-        YSLog(@"menu items cell=%@ type=%ld count=%lu",
-              NSStringFromClass([self class]), (long)type,
+        YSLog(@"menu items cell=%@ wrap=%@ type=%ld content=%@ count=%lu",
+              NSStringFromClass([self class]),
+              wrap ? NSStringFromClass([wrap class]) : @"(nil)",
+              (long)type, YSTruncate(YSSafeString(wrap, @"m_nsContent"), 30),
               (unsigned long)list.count);
         return list;
     } @catch (__unused NSException *e) {
@@ -488,31 +507,38 @@ static id YSMenuItemsBase(id self, SEL _cmd) {
 static id YSMenuItemsText(id self, SEL _cmd) {
     return YSMenuItems(self, _cmd, YSOrigMenuItemsText);
 }
+static id YSMenuItemsVoice(id self, SEL _cmd) {
+    return YSMenuItems(self, _cmd, YSOrigMenuItemsVoice);
+}
 
 #pragma mark - 安装
 
 void YSInstallChatFeatures(void) {
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
+    // 类可能延迟加载：可重复调用，已装的跳过，未装的重试
+    if (!YSOrigAddMsg)
         YSHook(NSClassFromString(@"CMessageMgr"), @"AsyncOnAddMsg:MsgWrap:",
                (IMP)YSAddMsg, (IMP *)&YSOrigAddMsg);
+    if (!YSOrigRevokeMgr)
         YSHook(NSClassFromString(@"MessageRevokeMgr"), @"onRevokeMsg:",
                (IMP)YSRevokeMgr, (IMP *)&YSOrigRevokeMgr);
+    if (!YSOrigRevokeLegacy)
         YSHook(NSClassFromString(@"CMessageMgr"), @"onRevokeMsg:",
                (IMP)YSRevokeLegacy, (IMP *)&YSOrigRevokeLegacy);
+    if (!YSOrigSetMemList)
         YSHook(NSClassFromString(@"CContact"), @"setM_nsChatRoomMemList:",
                (IMP)YSSetMemList, (IMP *)&YSOrigSetMemList);
+    if (!YSOrigMenuItemsBase)
         YSHook(NSClassFromString(@"BaseMessageCellView"), @"operationMenuItems",
                (IMP)YSMenuItemsBase, (IMP *)&YSOrigMenuItemsBase);
+    if (!YSOrigMenuItemsText)
         YSHook(NSClassFromString(@"TextMessageCellView"), @"operationMenuItems",
                (IMP)YSMenuItemsText, (IMP *)&YSOrigMenuItemsText);
-        // 探测候选类是否存在，写日志供下轮定位
-        for (NSString *name in @[@"CMessageMgr", @"MessageRevokeMgr",
-                                 @"CMessageWrap", @"MMMenuItem",
-                                 @"ForwardMessageLogicController",
-                                 @"SessionSelectController", @"CContact"]) {
-            YSLog(@"chat class probe %@=%d", name,
-                  NSClassFromString(name) != nil);
-        }
-    });
+    if (!YSOrigMenuItemsVoice)
+        YSHook(NSClassFromString(@"VoiceMessageCellView"), @"operationMenuItems",
+               (IMP)YSMenuItemsVoice, (IMP *)&YSOrigMenuItemsVoice);
+    YSLog(@"chat hooks add=%d revoke=%d legacy=%d mem=%d menuBase=%d menuText=%d menuVoice=%d",
+          YSOrigAddMsg != NULL, YSOrigRevokeMgr != NULL,
+          YSOrigRevokeLegacy != NULL, YSOrigSetMemList != NULL,
+          YSOrigMenuItemsBase != NULL, YSOrigMenuItemsText != NULL,
+          YSOrigMenuItemsVoice != NULL);
 }
